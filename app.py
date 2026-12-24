@@ -4,21 +4,28 @@ import time
 
 import machine
 import settings
+import vfs
 from app import App
 from app_components.dialog import TextDialog
 from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 from system.eventbus import eventbus
 
-from .badge import Badge
+from .badge import Badge, Twice, on_card
 
 PAUSE, GAP = 500, 600  # ms: as the app opens, C and F are ignored until they have been up for PAUSE
 HELD = 1000  # ms: with no C or F for this long, its release was missed
 SHOWN, STEP, TOP = 5, 23, -48  # the rows on the screen at once, and where they go
 LONGEST = 18  # letters in a profile's name
+SLICE = 100  # ms of copying between two looks at the screen
 
 WHITE, GREY, BLUE = (0.92, 0.92, 0.92), (0.6, 0.6, 0.6), (0.65, 0.8, 1.0)
 GREEN, AMBER, RED = (0.3, 1, 0.4), (1, 0.75, 0.2), (1, 0.4, 0.3)
 WRONG = (OSError, ValueError, KeyError, TypeError, AttributeError, MemoryError)
+
+
+def cards():
+    """Where the SD hexpansion's app has put its cards."""
+    return [path for _, path in vfs.mount() if path.startswith("/sdcard")]
 
 
 class Row:
@@ -29,13 +36,15 @@ class Row:
 class ProfilesApp(App):
     def __init__(self):
         super().__init__()
-        self.badge = Badge(settings, __file__.split("/")[-2])
+        self.badge = Badge(settings, __file__.split("/")[-2], cards=cards, number=machine.unique_id().hex())
         self.stack = []        # the pages gone through to get here: (how to make it, the row picked)
         self.make = self.main  # makes the page: title, rows and hint
         self.title, self.rows, self.hint, self.picked = "", [], "", 0
         self.error = self.said = ""
         self.dialog = self.named = None
-        self.work = None       # "wait", "drawn", then it is done
+        self.work = None       # the steps of a switch, while it is done
+        self.restart = self.shown = False
+        self.done = self.total = 0  # bytes to copy
         self.down = {}         # C and F while down: when the badge last sent it. It repeats a held button
         self.updated = self.paused = time.ticks_add(time.ticks_ms(), -2 * GAP)
         eventbus.on(ButtonDownEvent, self._down, self)
@@ -56,9 +65,9 @@ class ProfilesApp(App):
             if text is not False:  # F
                 text = text.strip()[:LONGEST].strip() or self.unnamed
                 self.attempt(lambda: self.named(text))
-        if self.work == "drawn":
-            self.work = None
+        if self.work and self.shown:
             self.switch()
+            self.updated = time.ticks_ms()  # it may have been slow
         return True
 
     def _repeated(self, name):
@@ -102,6 +111,8 @@ class ProfilesApp(App):
         """Do it; if it goes wrong say so, as an error from here would stop the app."""
         try:
             do()
+        except Twice as e:
+            self.twice(e)
         except WRONG as e:
             self.error = str(e) or type(e).__name__
 
@@ -115,8 +126,7 @@ class ProfilesApp(App):
         self.title, self.rows, self.hint = "Badge Profiles", [], "F: leave"
         if self.badge.cut_short():
             self.badge.settle()
-            twice = self.badge.twice()  # one was installed again meanwhile: it could go neither way
-            self.make = (lambda: self.which(twice[0])) if twice else self.cut
+            self.make = self.cut
         self.refresh()
 
     def refresh(self):
@@ -159,7 +169,18 @@ class ProfilesApp(App):
         rows.append(Row("Load, unload apps", lambda: self.pick_apps(None), colour=BLUE))
         if data["before"]:
             rows.append(Row("Put it back", self.put_back, colour=BLUE))
+        to = data.get("to", "card")
+        rows.append(Row("Unload to", self.unload_to, "badge" if to == "badge" else "SD card" if self.badge.cards()
+                        else "badge, no card", BLUE))
+        if self.badge.cards() and "off" in [p for places in self.badge.places().values() for p in places]:
+            rows.append(Row("Unloaded to card", lambda: self.review(self.badge.plan_to_card()), colour=BLUE))
         return "Badge Profiles", rows, "C: choose   F: leave"
+
+    def unload_to(self):
+        data = self.badge.load()
+        data["to"] = "badge" if data.get("to", "card") == "card" else "card"
+        self.badge.save(data)
+        self.refresh()
 
     def profile(self, name):
         p = self.badge.load()["profiles"][name]
@@ -243,10 +264,10 @@ class ProfilesApp(App):
     def pick_apps(self, name):
         """The apps with a tick: a profile's, or (None) those on the badge now."""
         b = self.badge
-        loaded, stored = b.loaded(), b.stored()
-        ticked = set(b.load()["profiles"][name]["apps"] if name else loaded)
-        every = [(b.info(a)[0], a, a not in loaded and a not in stored)
-                 for a in set(loaded) | set(stored) | ticked]
+        places, away = b.places(), b.load().get("away", {})
+        ticked = set(b.load()["profiles"][name]["apps"] if name else b.loaded())
+        every = [(b.info(a)[0], a, "" if a in places else "card out" if a in away else "gone")
+                 for a in set(places) | ticked]
         every.sort(key=lambda a: (a[0].lower(), a[1]))
 
         def tick(a):
@@ -257,14 +278,14 @@ class ProfilesApp(App):
             self.refresh()
 
         def page():
-            rows = [Row(label, lambda a=a: tick(a), "gone" if gone and a in ticked else "yes" if a in ticked else "no",
-                        AMBER if gone else GREEN if a in ticked else GREY) for label, a, gone in every]
+            rows = [Row(label, lambda a=a: tick(a), missing if missing and a in ticked else "yes" if a in ticked else "no",
+                        AMBER if missing else GREEN if a in ticked else GREY) for label, a, missing in every]
             rows.append(Row("Save" if name else "Do it", done, colour=BLUE))
             return "%d of %d apps" % (len(ticked), len(every)), rows, "C: yes or no   F: leave it"
 
         def done():
             if name is None:
-                return self.review(b.load()["current"], sorted(ticked), {})
+                return self.review(b.plan(b.load()["current"], sorted(ticked), {}))
             data = b.load()
             data["profiles"][name]["apps"] = sorted(ticked)
             b.save(data)
@@ -277,20 +298,19 @@ class ProfilesApp(App):
 
     def switch_to(self, name):
         p = self.badge.load()["profiles"][name]
-        self.review(name, p["apps"], self.badge.values(p))
+        self.review(self.badge.plan(name, p["apps"], self.badge.values(p)))
 
     def put_back(self):
         before = self.badge.load()["before"]
-        self.review(before["name"], before["apps"], before["values"])
+        self.review(self.badge.plan(before["name"], before["apps"], before["values"]))
 
-    def review(self, name, apps, values):
+    def review(self, plan):
         """What will change, before it does."""
-        b = self.badge
-        twice = b.twice()
-        if twice:
-            return self.go(lambda: self.which(twice[0]))
-        plan = b.plan(name, apps, values)
-        if not (plan["load"] or plan["unload"] or plan["values"]):
+        b, name = self.badge, plan["name"]
+        if plan["away"]:
+            rows = [Row(b.info(a)[0], None, "card out", AMBER) for a in plan["away"]]
+            return self.go(lambda: ("Put its card in", rows, "F: back"))
+        if not (plan["moves"] or plan["values"]):
             data = b.load()
             if data["current"] != name:
                 data["current"] = name
@@ -302,49 +322,67 @@ class ProfilesApp(App):
 
         def yes():
             b.begin(plan)
-            self.work = "wait"
+            self.set_to_work(plan["bytes"])
 
-        rows = [Row("Do it and restart", yes, colour=GREEN)]
-        for what, right, colour in (("missing", "gone", RED), ("load", "load", WHITE), ("unload", "unload", GREY)):
-            rows += [Row(b.info(a)[0], None, right, colour) for a in plan[what]]
+        rows = [Row("Do it and restart" if self.touches(plan) else "Do it", yes, colour=GREEN)]
+        rows += [Row(b.info(a)[0], None, "gone", RED) for a in plan["missing"]]
+        for a, x, y in plan["moves"]:
+            right, colour = ("load", WHITE) if y == "apps" else ("to card" if on_card(y) else "unload", GREY)
+            rows.append(Row(b.info(a)[0], None, right, colour))
         rows += [Row(k.replace("_", " "), None, "set", BLUE) for k in sorted(plan["values"])]
         self.go(lambda: ("What will change", rows, "C: do it   F: back"))
 
-    def which(self, folder):
-        """An app that was unloaded, then installed again."""
-        def keep(stored):
-            spare = self.badge.keep(folder, stored)
-            if self.stack:
-                self.back()
-            else:
-                self.home()
-            self.said = "Other: " + spare.rsplit("/", 1)[-1]
+    def twice(self, e):
+        folder, places = e.folder, e.places
+        self.go(lambda: self.which(folder, places))
 
-        name = self.badge.info(folder)[0]
+    def which(self, folder, places):
+        """An app that was unloaded, then installed again."""
+        def keep(place):
+            self.badge.keep(folder, place, places)
+            self.back()
+            self.said = "The other is in spare"
+
         return "Here twice: keep", [
-            Row("Loaded one", lambda: keep(False), self.badge.info(folder, False)[1]),
-            Row("Unloaded one", lambda: keep(True), self.badge.info(folder, True)[1]),
-        ], name
+            Row("Loaded one" if p == "apps" else "Unloaded one" if p == "off" else "One on card",
+                lambda p=p: keep(p), self.badge.info(folder, p)[1]) for p in places], self.badge.info(folder)[0]
 
     def cut(self):
         def undo():
             self.badge.undo()
-            self.work = "wait"
+            self.set_to_work(0)
 
-        def finish():
-            self.work = "wait"
-
-        return "Switch cut short", [Row("Finish it", finish, colour=GREEN), Row("Undo it", undo, colour=AMBER)], \
+        return "Switch cut short", [Row("Finish it", lambda: self.set_to_work(0), colour=GREEN), Row("Undo it", undo, colour=AMBER)], \
             "C: choose   F: leave"
 
+    def touches(self, switch):
+        """Whether a switch changes what is running."""
+        return bool(switch["values"]) or any("apps" in m for m in switch["moves"])
+
+    def set_to_work(self, total):
+        self.restart = self.touches(self.badge.cut_short())
+        self.done, self.total, self.shown = 0, total, False
+        self.work = self.badge.steps()
+
     def switch(self):
+        """Some of the switch, so that the screen keeps up."""
+        start = time.ticks_ms()
         try:
-            self.badge.finish()
-        except WRONG as e:
+            while time.ticks_diff(time.ticks_ms(), start) < SLICE:
+                self.done += next(self.work)
+        except StopIteration:
+            self.work = None
+            if self.restart:
+                machine.reset()  # nothing of an unloaded app may stay running
             self.home()
-            self.error = str(e) or type(e).__name__
-            return
-        machine.reset()  # nothing of an unloaded app may stay running
+            self.said = "Done"
+        except WRONG as e:
+            self.work = None
+            self.home()
+            if isinstance(e, Twice):
+                self.twice(e)
+            else:
+                self.error = str(e) or type(e).__name__
 
     # ---- drawing ---------------------------------------------------------
 
@@ -355,9 +393,14 @@ class ProfilesApp(App):
         if self.dialog:
             self.dialog.draw(ctx)
         elif self.work:
-            self.words(ctx, "Switching...", -10, 24, WHITE)
-            self.words(ctx, "The badge will restart", 20, 15, GREY)
-            self.work = "drawn"
+            self.words(ctx, "Switching...", -20, 24, WHITE)
+            if self.done:
+                self.words(ctx, "Copied %d KB" % (self.done // 1024) + (
+                    " of %d" % (self.total // 1024) if self.total else ""), 8, 16, BLUE)
+                self.words(ctx, "Leave the SD card in", 32, 15, AMBER)
+            if self.restart:
+                self.words(ctx, "The badge will restart", 56, 15, GREY)
+            self.shown = True
         else:
             self.draw_page(ctx)
         ctx.restore()

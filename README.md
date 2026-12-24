@@ -3,7 +3,7 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.1.0, stage 1 of [the plan](PLAN.md). Tested on a computer only, not yet on a badge.** Try it first with apps
+**Status: 0.2.0, stages 1 and 2 of [the plan](PLAN.md). Tested on a computer only, not yet on a badge.** Try it first with apps
 you can afford to lose.
 
 ## Install
@@ -12,7 +12,7 @@ Copy the folder to the badge as `/apps/badge_profiles` and restart it:
 
 ```
 mpremote fs mkdir :/apps/badge_profiles
-mpremote fs cp __init__.py app.py badge.py metadata.json tildagon.toml :/apps/badge_profiles/
+mpremote fs cp __init__.py app.py badge.py files.py metadata.json tildagon.toml :/apps/badge_profiles/
 mpremote reset
 ```
 
@@ -24,8 +24,11 @@ Up and down pick a line, C chooses it, F goes back.
 - **A profile**: switch to it, pick its apps, save over it, rename or delete it. Deleting one deletes no app.
 - **Load, unload apps**: without a profile.
 - **Put it back**: as the badge was before the last switch.
+- **Unload to**: the SD card, if one is in, or always the badge.
+- **Unloaded to card**: move the unloaded apps that are on the badge to the card, which frees their space.
 
 You see what will change before it does. Then the badge restarts, so that nothing of an unloaded app stays running.
+Moving unloaded apps to the card needs no restart.
 
 "changed" beside a profile means that its apps are not the ones loaded now.
 
@@ -39,16 +42,28 @@ You see what will change before it does. Then the badge restarts, so that nothin
 
 ## Where things go
 
-An unloaded app's folder moves from `/apps` to `/apps_off` with everything in it. That is quick and safe, but frees no
-space. The app store then takes the app for uninstalled. If you install it again there, Badge Profiles asks which of the
-two to keep, and puts the other in `/badge_profiles/spare`.
+An unloaded app's folder moves from `/apps` with everything in it, your files too:
+
+- **To an SD card**, if one is in: `badge_profiles/apps` on the card. Each file is copied and compared before the app is
+  deleted from the badge. The card needs an SD hexpansion whose app mounts it as `/sdcard`, or a name that starts with that,
+  such as [this driver](https://github.com/Corteil/tildagon-sd-driver).
+- **Else to `/apps_off`** on the badge. That is quick, but frees no space.
+
+If a profile needs an app from a card that isn't in, the app says so and changes nothing. If there isn't room, too.
+Leave the card in until the badge restarts. If it comes out, put it back and open the app again.
+
+At each switch with a card in, the badge's settings and the profiles are backed up to it, as
+`badge_profiles/backup-<the badge's number>.json`, without any Wi-Fi details.
+
+The app store then takes the app for uninstalled. If you install it again there, Badge Profiles asks which of the
+two to keep, and puts the other in `badge_profiles/spare`, on the badge or the card.
 
 A switch is written down before it starts. If the power goes part way, open the app again to finish it or undo it.
 `/badge_profiles/settings.before.json` is a copy of the settings from before the last switch.
 
-If you uninstall this app, move what is in `/apps_off` back to `/apps` first.
+If you uninstall this app, load your apps again first, or move them back to `/apps` yourself.
 
 ## Tests
 
 `python3 tests/test_badge_profiles.py`, or with MicroPython for Linux, where it also cuts the power at every write of a
-switch on the badge's kind of filesystem, LittleFS.
+switch, to the badge (LittleFS) and to a card (FAT).

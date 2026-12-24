@@ -1,15 +1,23 @@
 """What is on the badge, the profiles, and changing from one to another.
 
 No badge imports, so it runs on a computer: see tests/. An app is unloaded by moving its folder
-from /apps to /apps_off: nothing in it is touched. A switch is written down first, in switch.json,
-and every step of it can be done twice, so one that was cut short can be finished or undone.
+from /apps: to an SD card if one is in, or to /apps_off. Places are named "apps", "off" and
+"card:" with the card's number.
+
+A switch is written down first, in switch.json, and every step of it can be done twice, so one that
+was cut short can be finished or undone. On the badge a folder is renamed, which LittleFS does in
+one go. To or from a card it is copied and compared, that is written down ("copied"), and only then
+is the first one deleted. A card has busy.json while a folder on it is not to be trusted: it is
+partly copied or partly deleted, and the whole one is on the badge.
 """
 
 import json
 import os
 
-ENOENT = 2
+from .files import copy, disk, exists, folders, make, read, remove, same, size, write
+
 VERSION = 1
+SPARE_ROOM = 65536  # bytes to leave free on the badge
 
 # The firmware's own settings, which every profile keeps. Not the update channel, developer mode
 # or the hexpansion firmware's address: those belong to the badge, not to what it is doing.
@@ -19,87 +27,125 @@ WIFI = ("wifi_ssid", "wifi_password", "wifi_wpa2ent_username", "wifi_connection_
 NOT_APPS = BADGE + WIFI + ("update_channel", "developer", "hexpansion_firmware_repo")
 
 
-def exists(path):
-    try:
-        os.stat(path)
-        return True
-    except OSError as e:
-        if e.args[0] != ENOENT:
-            raise
-        return False
+class Twice(ValueError):
+    """An app is in two places, and they are not the same."""
+
+    def __init__(self, folder, places):
+        super().__init__(folder + " is there twice")
+        self.folder, self.places = folder, places
 
 
-def make(path):
-    if not exists(path):
-        os.mkdir(path)
-
-
-def folders(path):
-    if not exists(path):
-        return []
-    return sorted(n for n in os.listdir(path)
-                  if n[0] != "." and n != "__pycache__" and os.stat(path + "/" + n)[0] & 0x4000)
-
-
-def read(path, otherwise=None):
-    """A JSON file. One that is there but makes no sense is an error, so that it isn't written over."""
-    if not exists(path):
-        return otherwise
-    with open(path) as f:
-        try:
-            return json.load(f)
-        except ValueError:
-            raise ValueError(path.rsplit("/", 1)[-1] + " is damaged")
-
-
-def write(path, what):
-    """All of it or none: a new file, then renamed over the old one."""
-    with open(path + ".new", "w") as f:
-        json.dump(what, f)
-    os.rename(path + ".new", path)
+def on_card(place):
+    return place.startswith("card:")
 
 
 class Badge:
-    def __init__(self, settings, me, root=""):
+    def __init__(self, settings, me, root="", cards=lambda: (), number="badge"):
         self.settings = settings  # the firmware's module
         self.me = me              # this app's folder, which stays where it is
+        self.cards = cards        # gives the paths of the cards that are in
+        self.number = number      # this badge's own, for its files on a card
+        self.root = root
         self.apps, self.off, self.home = root + "/apps", root + "/apps_off", root + "/badge_profiles"
         self.set_file = root + "/settings.json"
 
+    # ---- cards -----------------------------------------------------------
+
+    def cards_in(self):
+        """{place: path} of the cards that this app has used."""
+        out = {}
+        for path in self.cards():
+            try:
+                number = read(path + "/badge_profiles/card.json")
+            except (OSError, ValueError):
+                continue
+            if isinstance(number, str):
+                out.setdefault("card:" + number, path)
+        return out
+
+    def a_card(self):
+        """The place of a card to unload to, or None."""
+        paths = sorted(self.cards())
+        if not paths:
+            return None
+        for place, path in self.cards_in().items():
+            if path == paths[0]:
+                return place
+        make(paths[0] + "/badge_profiles")
+        number = os.urandom(4).hex()
+        with open(paths[0] + "/badge_profiles/card.json", "w") as f:
+            json.dump(number, f)
+        return "card:" + number
+
+    def path(self, place):
+        if place == "apps":
+            return self.apps
+        if place == "off":
+            return self.off
+        path = self.cards_in().get(place)
+        if path is None:
+            raise ValueError("Put the SD card back in")
+        return path + "/badge_profiles/apps"
+
+    def busy(self, place):
+        """The folder on a card that is not to be trusted, or None."""
+        try:
+            return read(self.path(place)[:-4] + "busy.json")
+        except ValueError:
+            return None  # cut off as it was written: nothing had begun
+
+    def set_busy(self, place, folder):
+        path, was = self.path(place)[:-4] + "busy.json", self.busy(place)
+        if was == folder and was is not None:
+            return  # not even written again: cut off, it would say nothing
+        if folder is not None:
+            if was:  # left by a switch that was cut short; its badge has the whole of it
+                remove(self.path(place) + "/" + was)
+            with open(path, "w") as f:
+                json.dump(folder, f)
+        elif exists(path):
+            os.remove(path)
+
     # ---- the apps --------------------------------------------------------
+
+    def places(self):
+        """{folder: where it is}, "apps" first."""
+        out = {}
+        for place in ["apps", "off"] + sorted(self.cards_in()):
+            busy = self.busy(place) if on_card(place) else None
+            for n in folders(self.path(place)):
+                if n not in (self.me, busy):
+                    out.setdefault(n, []).append(place)
+        return out
 
     def loaded(self):
         return [n for n in folders(self.apps) if n != self.me]
 
-    def stored(self):
-        return [n for n in folders(self.off) if n != self.me]
-
-    def info(self, folder, stored=None):
-        """(name, version) of an app, from wherever it is, or from /apps_off or /apps."""
-        for d in (self.apps, self.off) if stored is None else (self.off if stored else self.apps,):
+    def info(self, folder, place=None):
+        """(name, version) of an app, from wherever it is."""
+        for p in [place] if place else ["apps", "off"] + sorted(self.cards_in()):
             try:
-                with open(d + "/" + folder + "/metadata.json") as f:
+                with open(self.path(p) + "/" + folder + "/metadata.json") as f:
                     got = json.load(f)
                 return str(got.get("name") or folder), str(got.get("version") or "?")
             except (OSError, ValueError, AttributeError):
                 pass
-        return folder, "?"
+        away = self.load().get("away", {}).get(folder)
+        return (away["name"] if away and not place else folder), "?"
 
-    def twice(self):
-        """Apps in both places: one was unloaded, then installed again."""
-        stored = self.stored()
-        return [n for n in self.loaded() if n in stored]
-
-    def keep(self, folder, stored):
-        """Of an app that is there twice, keep one, and put the other aside: it may have files in it."""
-        make(self.home)
-        make(self.home + "/spare")
-        n = 1
-        while exists("%s/spare/%s-%d" % (self.home, folder, n)):
-            n += 1
-        spare = "%s/spare/%s-%d" % (self.home, folder, n)
-        os.rename((self.apps if stored else self.off) + "/" + folder, spare)
-        return spare
+    def keep(self, folder, place, places):
+        """Of an app that is there twice, keep one, and put the others aside: they may have files in them."""
+        for p in places:
+            if p == place:
+                continue
+            at = self.path(p)
+            home = at[:-4] if on_card(p) else self.home + "/"
+            make(home[:-1])
+            make(home + "spare")
+            n = 1
+            while exists("%sspare/%s-%d" % (home, folder, n)):
+                n += 1
+            os.rename(at + "/" + folder, "%sspare/%s-%d" % (home, folder, n))
 
     # ---- the settings ----------------------------------------------------
 
@@ -147,26 +193,102 @@ class Badge:
         out.update(profile.get("app_settings") or {})
         return out
 
-    # ---- switching -------------------------------------------------------
+    # ---- planning --------------------------------------------------------
+
+    def unload_to(self):
+        """Where an app goes when it is unloaded."""
+        return (self.load().get("to", "card") == "card" and self.a_card()) or "off"
 
     def plan(self, name, apps, values):
         """What a switch would do; nothing is changed yet."""
-        loaded, stored, now = self.loaded(), self.stored(), self.all_settings()
-        return {"name": name,
-                "load": [a for a in apps if a in stored and a not in loaded],
-                "unload": [a for a in loaded if a not in apps],
-                "missing": [a for a in apps if a not in stored and a not in loaded and a != self.me],
-                "values": {k: v for k, v in values.items() if now.get(k) != v}}
+        places, now, data = self.places(), self.all_settings(), self.load()
+        loaded = [a for a in sorted(places) if places[a][0] == "apps"]
+        load = [a for a in apps if a in places and a not in loaded]
+        unload = [a for a in loaded if a not in apps]
+        for a in unload + load:
+            if len(places[a]) > 1:
+                raise Twice(a, places[a])
+        gone = [a for a in apps if a not in places and a != self.me]
+        away = [a for a in gone if a in data.get("away", {})]
+        to = self.unload_to() if unload else "off"
+        before = {"name": data["current"], "apps": loaded, "values": {}}
+        return self.finish_plan({
+            "name": name, "load": load, "unload": unload, "away": away,
+            "missing": [a for a in gone if a not in away],
+            "values": {k: v for k, v in values.items() if now.get(k) != v},
+            "moves": [[a, "apps", to] for a in unload] + [[a, places[a][0], "apps"] for a in load],
+            "before": before}, now)
+
+    def plan_to_card(self):
+        """Move the unloaded apps that are on the badge to the card."""
+        places, data = self.places(), self.load()
+        to = self.a_card()
+        if not to:
+            raise ValueError("No SD card is in")
+        move = [a for a in sorted(places) if places[a][0] == "off"]
+        for a in move:
+            if len(places[a]) > 1:
+                raise Twice(a, places[a])
+        return self.finish_plan({"name": data["current"], "load": [], "unload": [], "away": [], "missing": [],
+                                 "values": {}, "moves": [[a, "off", to] for a in move], "before": data["before"]},
+                                self.all_settings())
+
+    def finish_plan(self, plan, now):
+        values = {k: now.get(k) for k in plan["values"]}
+        if plan["values"] or plan["load"] or plan["unload"]:
+            plan["before"]["values"] = values
+        plan["old"] = {"name": self.load()["current"], "values": values}
+        self.weigh(plan)
+        return plan
+
+    def weigh(self, plan):
+        """Whether it fits; and how many bytes there are to copy."""
+        plan["bytes"] = 0
+        block, free = disk(self.root or "/")
+        card = {}  # place: room needed
+        needed = freed = 0
+        for folder, a, b in plan["moves"]:
+            if not (on_card(a) or on_card(b)):
+                continue
+            there = b if on_card(b) else a
+            total = size(self.path(a) + "/" + folder, 1)[0]
+            plan["bytes"] += total
+            if on_card(b):
+                card[there] = card.get(there, 0) + size(self.path(a) + "/" + folder, disk(self.path(there)[:-20])[0])[1]
+                freed += size(self.path(a) + "/" + folder, block)[1]
+            else:
+                needed += size(self.path(a) + "/" + folder, block)[1]
+        for place, room in card.items():
+            if room > disk(self.path(place)[:-20])[1]:
+                raise ValueError("Not enough room on the card")
+        short = needed - freed + SPARE_ROOM - free
+        if needed and short > 0:
+            raise ValueError("Badge needs %d KB more" % (short // 1024 + 1))
+
+    # ---- switching -------------------------------------------------------
 
     def begin(self, plan):
         """Write a switch down. From here it is finished or undone, whatever happens."""
         now = self.all_settings()
         make(self.home)
         write(self.home + "/settings.before.json", now)
-        write(self.home + "/switch.json", {
-            "name": plan["name"], "load": plan["load"], "unload": plan["unload"], "values": plan["values"],
-            "before": {"name": self.load()["current"], "apps": self.loaded(),
-                       "values": {k: now.get(k) for k in plan["values"]}}})
+        self.back_up(now)
+        self.set_switch({k: plan[k] for k in ("name", "moves", "values", "before", "old")}, [])
+
+    def set_switch(self, switch, copied):
+        switch["copied"] = copied
+        write(self.home + "/switch.json", switch)
+
+    def back_up(self, now):
+        """The settings and profiles, without any Wi-Fi, to a card this app uses."""
+        data = self.load()
+        for p in data["profiles"].values():
+            p["wifi"] = None
+        if data["before"]:
+            data["before"]["values"] = {k: v for k, v in data["before"]["values"].items() if k not in WIFI}
+        for path in self.cards_in().values():
+            with open("%s/badge_profiles/backup-%s.json" % (path, self.number), "w") as f:
+                json.dump({"settings": {k: v for k, v in now.items() if k not in WIFI}, "profiles": data}, f)
 
     def cut_short(self):
         return read(self.home + "/switch.json")
@@ -180,19 +302,46 @@ class Badge:
     def undo(self):
         """Turn a switch that was cut short round; then finish() it."""
         was = self.cut_short()
-        write(self.home + "/switch.json", {
-            "name": was["before"]["name"], "load": was["unload"], "unload": was["load"],
-            "values": was["before"]["values"], "before": self.load()["before"]})
+        self.settle()
+        cards = self.cards_in()
+        moves, copied = [], []
+        for folder, a, b in reversed(was["moves"]):
+            card = a if on_card(a) else b if on_card(b) else None
+            if card and card not in cards:
+                # It can be undone without the card if nothing is only there
+                if on_card(b):
+                    if not exists(self.path(a) + "/" + folder):
+                        raise ValueError("Put the SD card back in")
+                elif exists(self.path(b) + "/" + folder):
+                    moves.append([folder, b, "off"])
+                continue
+            moves.append([folder, b, a])
+            if card and folder not in was["copied"]:
+                copied.append(folder)  # where it came from is whole: the copy only has to go
+        self.set_switch({"name": was["old"]["name"], "moves": moves, "values": was["old"]["values"],
+                         "before": self.load()["before"], "old": {"name": was["name"], "values": was["values"]}},
+                        copied)
 
     def finish(self):
-        """Do what is written down, or the rest of it."""
+        for _ in self.steps():
+            pass
+
+    def steps(self):
+        """Do what is written down, or the rest of it. Yields the bytes copied, as they are."""
         switch = self.cut_short()
         self.settle()
         make(self.off)
-        for folder in switch["unload"]:
-            self.move(folder, self.apps, self.off)
-        for folder in switch["load"]:
-            self.move(folder, self.off, self.apps)
+        for folder, a, b in switch["moves"]:
+            if on_card(a) or on_card(b):
+                yield from self.move_by_card(switch, folder, a, b)
+            else:
+                x, y = self.path(a) + "/" + folder, self.path(b) + "/" + folder
+                if exists(x):
+                    if exists(y):
+                        raise Twice(folder, [a, b])
+                    os.rename(x, y)
+        for n in ("part", "gone"):
+            remove(self.home + "/" + n)
         if switch["values"]:
             now = self.all_settings()
             for k, v in switch["values"].items():
@@ -204,12 +353,54 @@ class Badge:
             self.settings.load()
         data = self.load()
         data["current"], data["before"] = switch["name"], switch["before"]
+        away = data.setdefault("away", {})
+        for folder, a, b in switch["moves"]:
+            away.pop(folder, None)
+            if on_card(b):
+                away[folder] = {"card": b, "name": self.info(folder, b)[0]}
         self.save(data)
         os.remove(self.home + "/switch.json")
 
-    def move(self, folder, a, b):
-        a, b = a + "/" + folder, b + "/" + folder
-        if exists(a):
-            if exists(b):
-                raise ValueError(folder + " is on the badge twice")
-            os.rename(a, b)
+    def move_by_card(self, switch, folder, a, b):
+        x, y = self.path(a) + "/" + folder, self.path(b) + "/" + folder
+        copied = switch["copied"]
+        if folder not in copied or not exists(y):  # it can go again if the app was deleted meanwhile
+            if not exists(x) or on_card(a) and self.busy(a) == folder:
+                return
+            if on_card(b):
+                if exists(y) and self.busy(b) != folder:
+                    if not same(x, y):
+                        raise Twice(folder, [a, b])
+                else:
+                    make(self.path(b))
+                    self.set_busy(b, folder)
+                    remove(y)
+                    yield from copy(x, y)
+            elif exists(y):
+                if not same(x, y):
+                    raise Twice(folder, [a, b])
+            else:
+                part = self.home + "/part"
+                remove(part)
+                os.mkdir(part)
+                yield from copy(x, part + "/" + folder)
+                os.rename(part + "/" + folder, y)
+            if folder not in copied:
+                copied.append(folder)
+            self.set_switch(switch, copied)
+        if on_card(b):
+            if self.busy(b) == folder:
+                self.set_busy(b, None)
+            if exists(x):
+                if not same(x, y):  # installed again since it was copied
+                    raise Twice(folder, [a, b])
+                make(self.home + "/gone")
+                remove(self.home + "/gone/" + folder)
+                os.rename(x, self.home + "/gone/" + folder)
+                remove(self.home + "/gone/" + folder)
+        elif exists(x):
+            self.set_busy(a, folder)
+            remove(x)
+            self.set_busy(a, None)
+        elif self.busy(a) == folder:
+            self.set_busy(a, None)

@@ -142,7 +142,9 @@ TYPES = {n: Button(n) for n in ("CANCEL", "CONFIRM", "UP", "DOWN", "LEFT", "RIGH
 bus = Module()
 bus.on = lambda *a: None
 module("settings")
-module("machine", reset=lambda: resets.append(1))
+module("machine", reset=lambda: resets.append(1), unique_id=lambda: b"\x01\x02")
+if sys.implementation.name != "micropython":
+    module("vfs", mount=lambda: [])
 module("app", App=App)
 module("app_components")
 module("app_components.dialog", TextDialog=Dialog)
@@ -152,7 +154,7 @@ module("system")
 module("system.eventbus", eventbus=bus)
 package = module("badge_profiles")
 package.__path__ = [HERE + "/.."] if sys.implementation.name != "micropython" else HERE + "/.."
-from badge_profiles import app as app_module, badge as badge_module
+from badge_profiles import app as app_module, badge as badge_module, files
 
 clock = app_module.time = Clock()
 ROOT = os.getcwd() + "/tests_tmp"
@@ -170,10 +172,21 @@ def stock(root):
     put(root + "/apps/me/app.py", "")
     put(root + "/settings.json", json.dumps(SET))
     s = Settings(root + "/settings.json")
-    return badge_module.Badge(s, "me", root)
+    return badge_module.Badge(s, "me", root, lambda: card_in, "0102")
+
+
+card_in = []  # the cards that are in: their paths
+
+
+def insert(name="sdcard"):
+    if not files.exists(ROOT + "/" + name):
+        os.mkdir(ROOT + "/" + name)
+    card_in.append(ROOT + "/" + name)
+    return ROOT + "/" + name
 
 
 def fresh():
+    del card_in[:]
     try:
         os.mkdir(ROOT)
     except OSError:
@@ -185,11 +198,11 @@ def fresh():
 def whole(b, root):
     """Every app is there once, with all its files."""
     for a in APPS:
-        at = [d for d in (b.apps, b.off) if badge_module.exists(d + "/" + a)]
+        at = [b.path(p) for p in b.places().get(a, [])]
         assert len(at) == 1, (a, at)
         assert get("%s/%s/files/mine.txt" % (at[0], a)) == "mine, " + a
         assert get("%s/%s/app.py" % (at[0], a)) == "# " + a
-    assert badge_module.exists(root + "/apps/me/app.py")
+    assert files.exists(root + "/apps/me/app.py")
 
 
 def flip(b):
@@ -260,22 +273,260 @@ def test_damaged_files_are_left_alone():
 
 def test_an_app_that_is_there_twice():
     b = fresh()
+    plan = b.plan("x", [], {})
     put(ROOT + "/apps_off/serial_link/app.py", "# older")
-    assert b.twice() == ["serial_link"]
-    b.begin(b.plan("x", [], {}))
+    try:
+        b.plan("x", [], {})
+        assert False
+    except badge_module.Twice as e:
+        assert e.places == ["apps", "off"] and e.folder == "serial_link"
+    assert b.plan("x", sorted(APPS), {})["moves"] == []  # no matter if it stays as it is
+    b.begin(plan)
     try:
         b.finish()
         assert False
-    except ValueError:
+    except badge_module.Twice:
         pass
     assert get(ROOT + "/apps_off/serial_link/app.py") == "# older"  # neither was written over
-    assert b.keep("serial_link", False).endswith("spare/serial_link-1")
-    assert not b.twice()
+    b.keep("serial_link", "apps", ["apps", "off"])
     b.finish()
     whole(b, ROOT)
     put(ROOT + "/apps/serial_link/app.py", "# newer")
-    assert b.keep("serial_link", True).endswith("spare/serial_link-1") is False
+    b.keep("serial_link", "off", ["apps", "off"])
     whole(b, ROOT)
+    assert sorted(os.listdir(ROOT + "/badge_profiles/spare")) == ["serial_link-1", "serial_link-2"]
+
+
+# ---- an SD card ----------------------------------------------------------
+
+def test_to_a_card_and_back():
+    b = fresh()
+    card = insert()
+    put(ROOT + "/apps/ace_commander/big.bin", "x" * 9000)
+    plan = flip(b)
+    to = plan["moves"][0][2]
+    assert plan["moves"] == [["ace_commander", "apps", to], ["tildagon_text", "apps", to]] and to[:5] == "card:"
+    b.begin(plan)
+    n = sum(b.steps())
+    assert n == plan["bytes"] > 9000
+    whole(b, ROOT)
+    assert files.folders(card + "/badge_profiles/apps") == ["ace_commander", "tildagon_text"]
+    assert not b.busy(to) and not files.folders(b.off) and not files.exists(card + "/badge_profiles/busy.json")
+    backup = get(card + "/badge_profiles/backup-0102.json")
+    assert "Sam" in backup and "secret" not in backup and "home" not in backup
+    # Without the card the badge knows where they are
+    before = b.load()["before"]
+    del card_in[:]
+    plan = b.plan(before["name"], before["apps"], before["values"])
+    assert plan["away"] == ["ace_commander", "tildagon_text"] and not plan["missing"]
+    assert b.info("ace_commander")[0] == "ace commander"
+    insert("sdcard_1")  # another card
+    assert b.plan(before["name"], before["apps"], before["values"])["away"]
+    os.rename(ROOT + "/sdcard", ROOT + "/sdcard_2_3")  # and ours in the other slot
+    insert("sdcard_2_3")
+    b.begin(b.plan(before["name"], before["apps"], before["values"]))
+    b.finish()
+    whole(b, ROOT)
+    assert b.loaded() == sorted(APPS) and not b.load()["away"]
+    assert files.folders(ROOT + "/sdcard_2_3/badge_profiles/apps") == []
+    assert len(get(ROOT + "/apps/ace_commander/big.bin")) == 9000
+
+
+def test_no_wifi_in_a_backup():
+    b = fresh()
+    card = insert()
+    data = b.load()
+    data["profiles"]["all"] = b.capture(True)
+    b.save(data)
+    b.begin(b.plan("x", [], {"wifi_password": "another"}))
+    b.finish()
+    b.begin(b.plan("y", [], {"name": "Alex"}))
+    assert b.cut_short()["values"] == {"name": "Alex"}
+    text = get(card + "/badge_profiles/backup-0102.json")
+    assert "secret" not in text and "another" not in text and '"all"' in text
+    assert b.load()["profiles"]["all"]["wifi"]["wifi_password"] == "secret"  # only the backup's
+
+
+def test_the_badge_not_the_card():
+    b = fresh()
+    card = insert()
+    data = b.load()
+    data["to"] = "badge"
+    b.save(data)
+    b.begin(b.plan("x", [], {}))
+    b.finish()
+    assert len(files.folders(b.off)) == 3 and not files.exists(card + "/badge_profiles")
+    plan = b.plan_to_card()
+    assert len(plan["moves"]) == 3 and plan["before"]["apps"] == sorted(APPS)
+    b.begin(plan)
+    b.finish()
+    whole(b, ROOT)
+    assert files.folders(b.off) == [] and len(files.folders(card + "/badge_profiles/apps")) == 3
+    before = b.load()["before"]  # still from the switch
+    b.begin(b.plan(None, before["apps"], {}))
+    b.finish()
+    whole(b, ROOT)
+    assert b.loaded() == sorted(APPS)
+
+
+def test_room():
+    b = fresh()
+    insert()
+    real = badge_module.disk
+    room = {ROOT: 100000, card_in[0]: 100000}
+    badge_module.disk = lambda path: (4096, room[path])
+    try:
+        assert b.plan("x", [], {})
+        room[card_in[0]] = 50000
+        try:
+            b.plan("x", [], {})
+            assert False
+        except ValueError as e:
+            assert "card" in str(e)
+        room[card_in[0]] = 100000
+        b.begin(b.plan("x", ["tildagon_text"], {}))
+        b.finish()
+        room[ROOT] = 70000
+        assert b.plan("x", ["serial_link"], {})  # one goes as the other comes
+        try:
+            b.plan("x", list(APPS), {})
+            assert False
+        except ValueError as e:
+            assert "Badge needs" in str(e)
+    finally:
+        badge_module.disk = real
+
+
+def test_a_copy_that_goes_wrong():
+    b = fresh()
+    card = insert()
+    real = files.same_file
+    files.same_file = lambda x, y: False
+    b.begin(flip(b))
+    try:
+        b.finish()
+        assert False
+    except OSError as e:
+        assert "not copied well" in str(e)
+    finally:
+        files.same_file = real
+    assert b.loaded() == sorted(APPS)  # still there, all of them
+    assert b.places()["ace_commander"] == ["apps"]  # what is on the card isn't trusted
+    b.undo()
+    b.finish()
+    whole(b, ROOT)
+    assert b.loaded() == sorted(APPS) and files.folders(card + "/badge_profiles/apps") == []
+
+
+def test_the_card_is_pulled_out():
+    for after, stuck in ((1, False), (3, False), (5, True), (12, True)):
+        b = fresh()
+        card = insert()
+        b.begin(flip(b))
+        steps = b.steps()
+        for _ in range(after):
+            next(steps)
+        steps.close()
+        whole_so_far = len(b.loaded())
+        del card_in[:]
+        for do in (b.finish, b.undo) if whole_so_far < 3 else (b.finish,):
+            try:
+                do()
+                assert False, after
+            except ValueError as e:
+                assert "card back in" in str(e)
+        if whole_so_far == 3:  # nothing is only on the card: it can be undone without
+            b.undo()
+            b.finish()
+            assert b.loaded() == sorted(APPS) and not b.cut_short()
+            whole(b, ROOT)
+        insert()
+        if b.cut_short():
+            b.finish()
+            assert b.loaded() == ["serial_link"]
+            whole(b, ROOT)
+
+
+def test_loading_and_the_card_is_pulled_out():
+    b = fresh()
+    insert()
+    b.begin(flip(b))
+    b.finish()
+    b.begin(b.plan("all", sorted(APPS), {}))
+    steps = b.steps()
+    for _ in range(8):
+        next(steps)
+    steps.close()
+    assert len(b.loaded()) == 2
+    del card_in[:]
+    b.undo()
+    b.finish()
+    assert b.loaded() == ["serial_link"] and not b.cut_short()
+
+
+def test_twice_with_a_card():
+    b = fresh()
+    card = insert()
+    b.begin(flip(b))
+    b.finish()
+    put(ROOT + "/apps/tildagon_text/app.py", "# from the store")
+    try:
+        b.plan("x", [], {})
+        assert False
+    except badge_module.Twice as e:
+        places = e.places
+    assert places[0] == "apps" and places[1][:5] == "card:"
+    b.keep("tildagon_text", places[1], places)
+    whole(b, ROOT)
+    put(ROOT + "/apps/tildagon_text/app.py", "# from the store")
+    b.keep("tildagon_text", "apps", places)
+    assert files.folders(card + "/badge_profiles/spare") == ["tildagon_text-1"]
+
+
+def test_the_pages_with_a_card():
+    b = fresh()
+    a = opened(b)
+    assert (a.rows[-1].text, a.rows[-1].right) == ("Unload to", "badge, no card")
+    choose(a, "Load, unload apps")
+    choose(a, "serial link")
+    choose(a, "Do it")
+    choose(a, "Do it and restart")
+    wait(a, 50)
+    insert()
+    a = opened(b)
+    assert [(r.text, r.right) for r in a.rows[-2:]] == [("Unload to", "SD card"), ("Unloaded to card", "")]
+    del resets[:]
+    choose(a, "Unloaded to card")
+    assert a.rows[1].right == "to card"
+    choose(a, "Do it")
+    assert "The badge will restart" not in drawn(a)
+    wait(a, 50)
+    assert not resets and a.said == "Done" and a.rows[-1].text == "Unload to"
+    choose(a, "Unload to")
+    assert a.rows[-1].right == "badge"
+    del card_in[:]
+    choose(a, "Put it back")
+    assert a.title == "Put its card in" and (a.rows[0].text, a.rows[0].right) == ("serial link", "card out")
+    tap(a, "CONFIRM", "CANCEL")
+    insert()
+    choose(a, "Put it back")
+    a.badge.steps = lambda real=b.steps: slowly(real())
+    choose(a, "Do it and restart")
+    wait(a, 100)
+    assert [w for w in drawn(a) if w.startswith("Copied")] and not resets
+    for _ in range(40):
+        wait(a, 50)
+        drawn(a)
+        if resets:
+            break
+    assert resets and b.loaded() == sorted(APPS)
+    whole(b, ROOT)
+
+
+def slowly(steps):
+    for n in steps:
+        clock.now += 60
+        yield n + 2000
 
 
 # ---- cutting the power ---------------------------------------------------
@@ -284,50 +535,170 @@ class Cut(Exception):
     pass
 
 
-class Disk:
-    """A flash chip in memory, whose power goes after so many writes, part way through one."""
-    SIZE = 4096
+power = [None]  # writes left
 
-    def __init__(self, data=None):
-        self.data = data or bytearray(b"\xff" * (self.SIZE * 96))
-        self.left = None
+
+class Disk:
+    """A flash chip or an SD card in memory. The power goes after so many writes to either."""
+
+    def __init__(self, data, block):
+        self.data, self.block = data, block
         self.dead = False  # after a cut: MicroPython still tries to close files it had open
 
     def readblocks(self, n, buf, offset=0):
         if self.dead:
             return 5
-        at = n * self.SIZE + offset
+        at = n * self.block + offset
         buf[:] = self.data[at:at + len(buf)]
 
-    def power(self):
-        if self.left is not None:
-            self.left -= 1
-            if self.left < 0:
+    def use(self, at, what):
+        """Flash may be cut off half way through a write; a card's sector is all or nothing."""
+        many = len(what)
+        if power[0] is not None:
+            power[0] -= 1
+            if power[0] < 0:
                 self.dead = True
                 raise Cut
-            return self.left == 0
-        return False
+            if power[0] == 0:
+                many = many // 2 if self.block == 4096 else many
+        self.data[at:at + many] = bytes(what)[:many]
+        if power[0] == 0:
+            self.dead = True
+            raise Cut
 
     def writeblocks(self, n, buf, offset=0):
         if self.dead:
             return 5
-        last = self.power()
-        at = n * self.SIZE + offset
-        many = len(buf) // 2 if last else len(buf)
-        self.data[at:at + many] = bytes(buf)[:many]
+        self.use(n * self.block + offset, buf)
 
     def ioctl(self, op, arg):
         if self.dead:
             return 5
         if op == 4:
-            return len(self.data) // self.SIZE
+            return len(self.data) // self.block
         if op == 5:
-            return self.SIZE
-        if op == 6:
-            last = self.power()
-            many = self.SIZE // 2 if last else self.SIZE
-            self.data[arg * self.SIZE:arg * self.SIZE + many] = b"\xff" * many
+            return self.block
+        if op == 6 and self.block == 4096:
+            self.use(arg * self.block, b"\xff" * self.block)
         return 0
+
+
+class Bench:
+    """A badge and a card that can be switched off part way."""
+    ROOT, CARD = "/cut", "/sdcard"
+
+    def __init__(self, vfs, card):
+        self.vfs = vfs
+        power[0] = None
+        self.flash, self.sd = bytearray(b"\xff" * (4096 * 96)), bytearray(512 * 1024) if card else None
+        vfs.VfsLfs2.mkfs(Disk(self.flash, 4096))
+        if card:
+            vfs.VfsFat.mkfs(Disk(self.sd, 512))
+
+    def on(self):
+        power[0] = None
+        self.disks = [Disk(self.flash, 4096)]
+        self.vfs.mount(self.vfs.VfsLfs2(self.disks[0]), self.ROOT)
+        if self.sd:
+            self.disks.append(Disk(self.sd, 512))
+            self.vfs.mount(self.vfs.VfsFat(self.disks[1]), self.CARD)
+        return badge_module.Badge(Settings(self.ROOT + "/settings.json"), "me", self.ROOT,
+                                  lambda: [self.CARD] if self.sd else [])
+
+    def off(self):
+        for d in self.disks:
+            d.dead = True
+        for path in (self.CARD, self.ROOT) if self.sd else (self.ROOT,):
+            try:
+                self.vfs.umount(path)
+            except (Cut, OSError):
+                pass
+
+    def cut(self, left, do):
+        """Whether the power went before it was done."""
+        b = self.on()
+        power[0] = left
+        try:
+            do(b)
+            return False
+        except (Cut, OSError) as e:  # closing a file once the power is off
+            if not [d for d in self.disks if d.dead]:
+                raise e
+            return True
+        finally:
+            self.off()
+
+    def image(self, to=None):
+        if to is None:
+            return bytes(self.flash), bytes(self.sd or b"")
+        self.flash[:] = to[0]
+        if self.sd:
+            self.sd[:] = to[1]
+
+
+def undone(b):
+    b.undo()
+    b.finish()
+
+
+def cut_everywhere(bench, plan, old, new):
+    """old, new: what is loaded, and the name set, before and after."""
+    start = bench.image()
+
+    def go(b):
+        b.begin(plan)
+        b.finish()
+
+    def look(b, done=False):
+        """The state a badge starts in after a cut; whether there is a switch to finish."""
+        waiting = b.cut_short()
+        assert not (done and waiting)
+        if waiting:
+            b.settle()
+        for a in APPS:
+            at = [b.path(p) for p in b.places().get(a, [])]
+            assert at and (len(at) == 1 or waiting and bench.sd), (a, at)
+            for p in at:  # every one that is shown is whole
+                assert get("%s/%s/files/mine.txt" % (p, a)) == "mine, " + a
+                assert get("%s/%s/app.py" % (p, a)) == "# " + a
+        got = json.loads(get(bench.ROOT + "/settings.json"))
+        assert got["wifi_password"] == "secret" and got["name"] in ("Sam", "Bench")
+        b.load()
+        if not waiting:
+            assert (b.loaded(), got["name"]) in (old, new)
+            assert not files.exists(b.home + "/part/x")
+        return bool(waiting)
+
+    n = cuts = resumed = 0
+    while True:
+        n += 1
+        for how in ("finish", "undo"):
+            bench.image(start)
+            if not bench.cut(n, go):
+                return n, cuts, resumed
+            cuts += 1
+            b = bench.on()
+            waiting = look(b)
+            bench.off()
+            if not waiting:
+                continue
+            resumed += 1
+            # and the power goes again while that is put right, sooner or later
+            for again in (n * 7 % 23 + 1, n * 5 % 61 + 1):
+                if not bench.cut(again, badge_module.Badge.finish if how == "finish" else undone):
+                    break
+                b = bench.on()
+                waiting = look(b)
+                bench.off()
+                if not waiting:
+                    break
+                if how == "undo":
+                    how = "finish"  # it has been turned round, or not yet: either way it is written down
+            b = bench.on()
+            if b.cut_short():
+                b.finish()
+            look(b, True)
+            bench.off()
 
 
 def test_the_power_cut_at_every_write():
@@ -337,96 +708,25 @@ def test_the_power_cut_at_every_write():
     except (ImportError, AttributeError):
         print("(only on MicroPython)")
         return
-    first = Disk()
-    vfs.VfsLfs2.mkfs(first)
-    root, disks = "/cut", [first]
-
-    def on():
-        disk = Disk(first.data)
-        disks[0] = disk
-        vfs.mount(vfs.VfsLfs2(disk), root)
-        return badge_module.Badge(Settings(root + "/settings.json"), "me", root)
-
-    def off():
-        disks[0].dead = True
-        try:
-            vfs.umount(root)
-        except (Cut, OSError):
-            pass
-
-    def cut(left, do):
-        """Whether the power went before it was done."""
-        b = on()
-        disks[0].left = left
-        try:
-            do(b)
-            return disks[0].left <= 0
-        except (Cut, OSError):  # closing a file once the power is off
-            assert disks[0].dead
-            return True
-        finally:
-            off()
-
-    vfs.mount(vfs.VfsLfs2(first), root)
-    stock(root)
-    b = badge_module.Badge(Settings(root + "/settings.json"), "me", root)
-    plan = flip(b)
-    vfs.umount(root)
-    start = bytes(first.data)
-    old, new = sorted(APPS), ["serial_link"]
-
-    def go(b):
-        b.begin(plan)
-        b.finish()
-
-    def undo(b):
-        b.undo()
-        b.finish()
-
-    def look(b, again=None):
-        """The state a badge starts in after a cut; whether there is a switch to finish."""
-        if b.cut_short():
-            b.settle()
-        whole(b, root)
-        got = json.loads(get(root + "/settings.json"))
-        assert got["wifi_password"] == "secret" and got["name"] in ("Sam", "Bench")
-        b.load()
-        if b.cut_short():
-            return True
-        assert (b.loaded(), got["name"], b.load()["current"]) in ((old, "Sam", "all"), (new, "Bench", "work"))
-        return False
-
-    n = cuts = resumed = 0
-    while True:
-        n += 1
-        for how in ("finish", "undo"):
-            first.data[:] = start
-            if not cut(n, go):
-                break
-            cuts += 1
-            b = on()
-            waiting = look(b)
-            off()
-            if not waiting:
-                continue
-            resumed += 1
-            again = badge_module.Badge.finish if how == "finish" else undo
-            # and the power goes again while that is put right, sooner or later
-            if cut(n % 7 + 1, again):
-                b = on()
-                if look(b):
-                    b.finish()
-            else:
-                b = on()
-            assert not b.cut_short() and not look(b)
-            if how == "finish":
-                assert b.loaded() == new and b.load()["current"] == "work"
-            off()
-        else:
-            continue
-        break
-    print("power cut %d times, %d left to finish or undo" % (cuts, resumed))
-    assert cuts > 40 and resumed > 20
+    all_, one = (sorted(APPS), "Sam"), (["serial_link"], "Bench")
+    for card in (False, True):
+        bench = Bench(vfs, card)
+        bench.on()
+        stock(bench.ROOT)
+        bench.off()
+        b = bench.on()
+        plan = flip(b)
+        bench.off()
+        print("unloading%s: %d writes, power cut %d times, %d left to finish or undo" % (
+            (" to a card" if card else "",) + cut_everywhere(bench, plan, all_, one)))
+        b = bench.on()
+        assert b.loaded() == one[0]
+        before = b.load()["before"]
+        plan = b.plan(before["name"], before["apps"], before["values"])
+        bench.off()
+        assert len(plan["load"]) == 2
+        print("loading%s: %d writes, power cut %d times, %d left to finish or undo" % (
+            (" from a card" if card else "",) + cut_everywhere(bench, plan, one, all_)))
 
 
 # ---- the pages -----------------------------------------------------------
@@ -495,7 +795,7 @@ def typed(a, text):
 
 def opened(b):
     a = app_module.ProfilesApp()
-    a.badge = badge_module.Badge(b.settings, "me", ROOT)
+    a.badge = b
     a.update(0)
     wait(a, 700)
     drawn(a)
@@ -505,7 +805,7 @@ def opened(b):
 def test_the_pages():
     a = opened(fresh())
     del resets[:]
-    assert [r.text for r in a.rows] == ["Save as a new one", "Load, unload apps"]
+    assert [r.text for r in a.rows] == ["Save as a new one", "Load, unload apps", "Unload to"]
     choose(a, "Save as a new one")
     typed(a, "")
     assert a.said == "Saved" and [(r.text, r.right) for r in a.rows][0] == ("Profile 1", "on")
@@ -530,7 +830,7 @@ def test_the_pages():
     assert not a.badge.cut_short()
     tap(a, "UP", "UP", "UP")
     choose(a, "Do it and restart")
-    assert not resets and "Switching..." in drawn(a)
+    assert not resets and {"Switching...", "The badge will restart"} <= set(drawn(a))
     wait(a, 50)
     assert resets == [1] and a.badge.loaded() == ["serial_link"]
     whole(a.badge, ROOT)
@@ -634,7 +934,9 @@ def test_cut_short_and_installed_again():
     os.rename(ROOT + "/apps/tildagon_text", ROOT + "/apps_off/tildagon_text")
     put(ROOT + "/apps/tildagon_text/app.py", "# from the store")
     a = opened(b)
-    assert a.title == "Here twice: keep"
+    choose(a, "Finish it")
+    wait(a, 50)
+    assert a.title == "Here twice: keep" and b.cut_short()
     choose(a, "Unloaded one")
     assert a.title == "Switch cut short"
     choose(a, "Undo it")
@@ -650,11 +952,12 @@ def test_twice_before_a_switch():
     typed(a, "Work")
     put(ROOT + "/apps_off/serial_link/app.py", "# older")
     a.badge.settings.set("name", "Alex")
-    choose(a, "Work")
-    choose(a, "Switch to it")
+    choose(a, "Load, unload apps")
+    choose(a, "serial link")
+    choose(a, "Do it")
     assert a.title == "Here twice: keep"
     choose(a, "Loaded one")
-    assert a.title == "Work" and a.said == "Other: serial_link-1"
+    assert a.title == "2 of 3 apps" and a.said == "The other is in spare"
     whole(b, ROOT)
 
 
@@ -717,6 +1020,7 @@ def test_long_names():
     for n in range(12):
         put("%s/apps/app%d/app.py" % (ROOT, n), "")
     a = opened(b)
+    insert()
     choose(a, "Load, unload apps")
     for _ in range(20):
         tap(a, "DOWN")

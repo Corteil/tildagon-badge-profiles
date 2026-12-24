@@ -4,14 +4,12 @@
 
 Save, switch, edit, put back. Unloaded apps stay on the badge, in `/apps_off`.
 
-## Stage 2: SD card
+## Stage 2: SD card (done, not yet tried on a badge)
 
-- With a card in, unloaded apps go to `/sdcard/badge_profiles/apps`, which frees space on the badge. Not to
-  `/sdcard/sdcard_apps`: the SD driver shows apps from there in the launcher. The driver may mount a card as
-  `/sdcard_1`, `/sdcard_2` or with the port's number too.
-- Moving is: copy, read back and compare, then delete from the badge.
-- Check for enough space first. If a card is needed and isn't in, say so and change nothing.
-- The user's files and `settings.json` are backed up to the card.
+Unloaded apps go to a card if one is in. Copy, compare, write down that the copy is good, and only then delete from the
+badge. Room is checked first. The settings and profiles are backed up to the card at each switch, without Wi-Fi.
+
+The user's files go with their app. Backing up only those needs stage 3, which knows which they are.
 
 ## Stage 3: the app store
 
@@ -36,3 +34,7 @@ Save, switch, edit, put back. Unloaded apps stay on the badge, in `/apps_off`.
 
 If the power goes while LittleFS moves a folder, the next folder in the same place can't be seen until something is
 written to the disk. Nothing is lost. So `Badge.settle()` writes first, before a switch is finished or undone.
+
+A card is FAT, which can't rename in one go. So nothing there is renamed while it matters: `busy.json` on the card names a
+folder that is partly copied or partly deleted. It must never be written again while it is true: cut off, it would say
+nothing, and half an app would look whole.
