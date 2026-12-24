@@ -130,8 +130,9 @@ class Badge:
                 return str(got.get("name") or folder), str(got.get("version") or "?")
             except (OSError, ValueError, AttributeError):
                 pass
-        away = self.load().get("away", {}).get(folder)
-        return (away["name"] if away and not place else folder), "?"
+        data = self.load()
+        was = data.get("away", {}).get(folder) or data.get("deleted", {}).get(folder)
+        return (was["name"] if was and not place else folder), "?"
 
     def keep(self, folder, place, places):
         """Of an app that is there twice, keep one, and put the others aside: they may have files in them."""
@@ -199,6 +200,11 @@ class Badge:
         """Where an app goes when it is unloaded."""
         return (self.load().get("to", "card") == "card" and self.a_card()) or "off"
 
+    def is_away(self, folder, data):
+        """Whether an app is on a card that isn't in."""
+        there = data.get("away", {}).get(folder)
+        return bool(there) and there["card"] not in self.cards_in()
+
     def plan(self, name, apps, values):
         """What a switch would do; nothing is changed yet."""
         places, now, data = self.places(), self.all_settings(), self.load()
@@ -209,7 +215,7 @@ class Badge:
             if len(places[a]) > 1:
                 raise Twice(a, places[a])
         gone = [a for a in apps if a not in places and a != self.me]
-        away = [a for a in gone if a in data.get("away", {})]
+        away = [a for a in gone if self.is_away(a, data)]
         to = self.unload_to() if unload else "off"
         before = {"name": data["current"], "apps": loaded, "values": {}}
         return self.finish_plan({

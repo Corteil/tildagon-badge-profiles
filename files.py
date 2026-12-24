@@ -1,5 +1,6 @@
 """Files and folders: what badge.py needs that os doesn't have. No badge imports."""
 
+import binascii
 import json
 import os
 
@@ -92,16 +93,49 @@ def copy(a, b):
         if is_folder(x):
             yield from copy(x, y)
             continue
-        with open(x, "rb") as f, open(y, "wb") as g:
-            while True:
-                got = f.read(CHUNK)
-                if not got:
-                    break
-                g.write(got)
-                yield len(got)
-        if not same_file(x, y):
-            raise OSError("%s was not copied well" % n)
-        yield 0
+        yield from copy_file(x, y)
+
+
+def copy_file(x, y):
+    with open(x, "rb") as f, open(y, "wb") as g:
+        while True:
+            got = f.read(CHUNK)
+            if not got:
+                break
+            g.write(got)
+            yield len(got)
+    if not same_file(x, y):
+        raise OSError("%s was not copied well" % x.rsplit("/", 1)[-1])
+    yield 0
+
+
+def crc(path):
+    got = 0
+    with open(path, "rb") as f:
+        while True:
+            piece = f.read(CHUNK)
+            if not piece:
+                return got & 0xffffffff
+            got = binascii.crc32(piece, got)
+
+
+def walk(path, under=""):
+    """Every file in a folder, as paths from there. A folder with nothing in it is "its/path/"."""
+    names = [n for n in sorted(os.listdir(path)) if n != "__pycache__"]
+    if under and not names:
+        yield under
+    for n in names:
+        if is_folder(path + "/" + n):
+            yield from walk(path + "/" + n, under + n + "/")
+        else:
+            yield under + n
+
+
+def folder_for(path, file):
+    """Make the folders in path that a file needs."""
+    for part in file.split("/")[:-1]:
+        path += "/" + part
+        make(path)
 
 
 def same_file(a, b):

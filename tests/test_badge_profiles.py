@@ -4,6 +4,7 @@ On MicroPython it also cuts the power at every write of a switch, on the badge's
 filesystem (LittleFS, on a disk in memory). The EINVAL lines it prints are files that were open then.
 """
 
+import binascii
 import json
 import os
 import sys
@@ -145,6 +146,10 @@ module("settings")
 module("machine", reset=lambda: resets.append(1), unique_id=lambda: b"\x01\x02")
 if sys.implementation.name != "micropython":
     module("vfs", mount=lambda: [])
+    import gzip
+    module("deflate", GZIP=0, DeflateIO=lambda f, how: gzip.GzipFile(fileobj=f))
+module("wifi", status=lambda: online[0], connect=lambda: None)
+online = [True]
 module("app", App=App)
 module("app_components")
 module("app_components.dialog", TextDialog=Dialog)
@@ -154,7 +159,7 @@ module("system")
 module("system.eventbus", eventbus=bus)
 package = module("badge_profiles")
 package.__path__ = [HERE + "/.."] if sys.implementation.name != "micropython" else HERE + "/.."
-from badge_profiles import app as app_module, badge as badge_module, files
+from badge_profiles import app as app_module, badge as badge_module, files, installer as installer_module, store
 
 clock = app_module.time = Clock()
 ROOT = os.getcwd() + "/tests_tmp"
@@ -529,6 +534,403 @@ def slowly(steps):
         yield n + 2000
 
 
+# ---- the app store ----------------------------------------------------------
+
+def tar_gz(release, what, top="owner-title-0123456/"):
+    """A .tar.gz as git makes them, not compressed."""
+    tar = b""
+
+    def add(name, kind, data=b""):
+        head = bytearray(512)
+        before = ""
+        if len(name) > 100:
+            cut = name.rindex("/", 0, 150)
+            before, name = name[:cut], name[cut + 1:]
+        for at, field in ((0, name), (100, "0000664"), (124, "%011o" % len(data)), (156, kind), (257, "ustar"),
+                          (263, "00"), (345, before)):
+            head[at:at + len(field)] = field.encode()
+        return bytes(head) + data + bytes(-len(data) % 512)
+
+    text = " comment=%s\n" % release
+    tar += add("pax_global_header", "g", ("%d%s" % (len(text) + 2, text)).encode())
+    tar += add(top, "5")
+    for path in sorted(what):
+        data = what[path].encode()
+        if len(path) > 200:
+            long = " path=%s%s\n" % (top, path)
+            tar += add("x", "x", ("%d%s" % (len(long) + 3, long)).encode())
+            path = path[:50]
+        tar += add(top + path, "0", data)
+    tar += bytes(1024)
+    out = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03"
+    for at in range(0, len(tar), 60000):
+        part = tar[at:at + 60000]
+        n = len(part)
+        out += bytes([at + 60000 >= len(tar), n & 255, n >> 8, ~n & 255, ~n >> 8 & 255]) + part
+    return out + (binascii.crc32(tar) & 0xffffffff).to_bytes(4, "little") + len(tar).to_bytes(4, "little")
+
+
+class Download:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, n):
+        clock.now += 30
+        got, self.data = self.data[:n], self.data[n:]
+        return got
+
+    def close(self):
+        shelf["open"] -= 1
+
+
+shelf = {"open": 0}  # what the store has, by URL
+
+
+def shop(url):
+    if url not in shelf:
+        raise ValueError("The store said 404")
+    shelf["open"] += 1
+    shelf["asked"] = shelf.get("asked", 0) + 1
+    return Download(shelf[url])
+
+
+def release(title, version, what, number="a"):
+    """Put a release in the store; gives its entry."""
+    number = number * 40
+    url = "https://store/%s-%s" % (title, number)
+    shelf[url] = tar_gz(number, what)
+    return {"id": {"owner": "Some-one", "title": title, "releaseHash": number}, "tarballUrl": url,
+            "manifest": {"app": {"name": title, "category": "Games"}, "metadata": {"version": version}}}
+
+
+def in_store(*items):
+    shelf[store.INDEX] = json.dumps({"items": list(items) + [{"id": {}}, None]}).encode()
+    return store.index(shelf[store.INDEX], [("%s_%s" % (i["id"]["owner"], i["id"]["title"])).replace("-", "_")
+                                            for i in items])
+
+
+ONE = {"app.py": "one", "lib/a.py": "a one", "old.py": "was in one", "levels.json": "[1]", "options.json": "{}",
+       "tildagon.toml": "toml", "art/x.txt": "x" * 9000}
+TWO = {"app.py": "two", "lib/a.mpy": "a two", "levels.json": "[1, 2]", "options.json": '{"new": 0}',
+       "tildagon.toml": "toml", "art/x.txt": "x" * 9000, "deep/er/new.txt": "new"}
+GAME = "Some_one_game"
+
+
+def as_the_store_does(root, item, what, folder=GAME):
+    for path in what:
+        if path != "tildagon.toml":
+            put("%s/apps/%s/%s" % (root, folder, path), what[path])
+    put("%s/apps/%s/tildagon.json" % (root, folder), json.dumps(item["manifest"]))
+    put("%s/apps/%s/metadata.json" % (root, folder), json.dumps(
+        {"name": "game", "hidden": False, "version": item["manifest"]["metadata"]["version"]}))
+
+
+def tree(path):
+    return {p: get(path + "/" + p) for p in files.walk(path) if p[-1] != "/"}
+
+
+def has(path, what):
+    """The app's folder has just these files, besides the store's and this app's own."""
+    got = {k: v for k, v in tree(path).items() if k not in installer_module.STORES}
+    what = {k: v for k, v in what.items() if k != "tildagon.toml"}
+    assert got == what, (sorted(got), sorted(what), [k for k in got if got[k] != what.get(k)])
+
+
+def mixed(what, *others):
+    out = dict(what)
+    for o in others:
+        out.update(o)
+    return out
+
+
+def fails(do, says):
+    try:
+        for _ in do:
+            pass
+    except (ValueError, OSError) as e:
+        assert says in str(e), e
+        return
+    assert False, "no error: " + says
+
+
+def through(steps):
+    for _ in steps:
+        pass
+
+
+def test_versions():
+    newer = store.newer
+    assert newer("1.10", "1.9") and newer("v1.0.1", "1.0") and newer("2", "1.9.9") and newer("1.0", "?")
+    assert not newer("1.0.0", "1.0") and not newer("1.9", "1.10") and not newer("beta", "beta")
+
+
+def test_what_the_store_sends():
+    item = release("game", "1", {"app.py": "x", "d" * 60 + "/" + "e" * 60 + ".txt": "long", "f" * 230: "longer"})
+    data = shelf[item["tarballUrl"]]
+    got = store.look(data, "a" * 40)
+    assert sorted(len(p) for p in got) == [6, 125, 230] and got["app.py"] == [1, binascii.crc32(b"x")]
+    for wrong in (data[:-600], data[:-1], data[:400], data[:900] + b"?" + data[901:], b"<html>", b""):
+        fails((store.look(w, "a" * 40) for w in (wrong,)), "damaged")
+    fails((store.look(w, "b" * 40) for w in (data,)), "another release")
+    assert store.look(data, "v1.0") == got  # from Codeberg: a tag, not a commit
+    for path in ("../evil.py", "a/../../b", "/etc", "./app.py"):
+        fails((store.look(w, "a" * 40) for w in (tar_gz("a" * 40, {"app.py": "", path: ""}),)), "damaged")
+    fails((store.look(w, "a" * 40) for w in (tar_gz("a" * 40, {"main.py": ""}),)), "no app")
+    fails((store.index(w, []) for w in (b"<html>",)), "damaged")
+    background = release("sky", "1", ONE)
+    background["manifest"]["app"]["category"] = ["Background"]
+    assert not in_store(background)
+
+
+def shop_with(b=None):
+    """The game as the store put it there, version 1, with files of the user's."""
+    b = b or fresh()
+    one = release("game", "1.9", ONE)
+    as_the_store_does(b.root, one, ONE)
+    put(b.root + "/apps/" + GAME + "/save/me.json", "mine")
+    return b, installer_module.Installer(b, shop), in_store(one)[GAME]
+
+
+def test_update_with_no_list():
+    """Installed by the store, and the store has a newer one: nobody knows whose the changed files are."""
+    b, i, _ = shop_with()
+    two = in_store(release("game", "1.10", TWO, "b"))[GAME]
+    assert i.state(GAME, two) == "update"
+    through(i.update(GAME, two))
+    at = ROOT + "/apps/" + GAME
+    # old.py may be the user's; lib/a.py would run instead of lib/a.mpy
+    has(at, mixed(TWO, {"save/me.json": "mine", "old.py": "was in one"}))
+    assert tree(ROOT + "/badge_profiles/aside/" + GAME + "-1") == {
+        "lib/a.py": "a one", "levels.json": "[1]", "options.json": "{}"}
+    assert i.aside == 3 and i.state(GAME, two) == "latest" and b.info(GAME) == ("game", "1.10")
+    assert json.loads(get(at + "/metadata.json"))["hidden"] is False and "app" in json.loads(get(at + "/tildagon.json"))
+    assert not files.exists(i.new) and not files.exists(b.home + "/gone") and not i.cut_short() and not shelf["open"]
+    whole(b, ROOT)
+
+
+def test_update_with_a_list():
+    b, i, one = shop_with()
+    through(i.update(GAME, one))  # the same version again: that says what is whose
+    at = ROOT + "/apps/" + GAME
+    has(at, mixed(ONE, {"save/me.json": "mine"}))
+    assert i.aside == 0
+    put(at + "/options.json", '{"mine": 1}')
+    put(at + "/lib/a.py", "my own go at it")
+    put(at + "/mine.py", "my script")
+    two = in_store(release("game", "1.10", TWO, "b"))[GAME]
+    through(i.update(GAME, two))
+    # What the first release had and the second hasn't is gone; what the user changed is not
+    has(at, mixed(TWO, {"save/me.json": "mine", "options.json": '{"mine": 1}', "mine.py": "my script"}))
+    assert tree(ROOT + "/badge_profiles/aside/" + GAME + "-1") == {
+        "lib/a.py": "my own go at it", "options.json.new": '{"new": 0}'}
+    # The author changes something and not the version
+    three = in_store(release("game", "1.10", TWO, "c"))[GAME]
+    assert i.state(GAME, three) == "update"
+    # The store installs over it: the list isn't true any more
+    as_the_store_does(ROOT, release("game", "1.8", ONE), ONE)
+    assert i.record(at) is None
+
+
+def test_delete_and_reinstall():
+    for card in (False, True):
+        b, i, one = shop_with()
+        if card:
+            insert()
+        at = ROOT + "/apps/" + GAME
+        put(at + "/options.json", '{"mine": 1}')
+        os.mkdir(at + "/empty")
+        through(i.delete(GAME, one))
+        assert not files.exists(at) and i.state(GAME, one) == "gone" and GAME in i.wanted()
+        assert b.info(GAME)[0] == "game"
+        place, name = i.kept(GAME)
+        kept = i.home_of(place) + "/kept/" + name
+        assert (place != "off") == card and tree(kept) == {"save/me.json": "mine", "options.json": '{"mine": 1}'}
+        plan = b.plan("x", sorted(APPS) + [GAME], {})
+        assert plan["missing"] == [GAME] and not plan["away"]
+        two = in_store(release("game", "1.10", TWO, "b"))[GAME]
+        if card:
+            was = card_in[:]
+            del card_in[:]
+            fails(i.update(GAME, two), "card back in")
+            assert not files.exists(at)
+            through(i.update(GAME, two, True))
+            has(at, TWO)
+            assert i.kept(GAME)  # they can still go back in
+            card_in.extend(was)
+        through(i.update(GAME, two))
+        assert files.exists(at + "/empty")
+        os.rmdir(at + "/empty")
+        has(at, mixed(TWO, {"save/me.json": "mine", "options.json": '{"mine": 1}'}))
+        assert not i.kept(GAME) and not files.exists(kept) and not files.exists(kept + ".json")
+        whole(b, ROOT)
+
+
+def test_deleted_twice():
+    """The store put it back meanwhile, so the kept files never went in."""
+    b, i, one = shop_with()
+    through(i.delete(GAME, one))
+    as_the_store_does(ROOT, release("game", "1.9", ONE), ONE)
+    put(ROOT + "/apps/" + GAME + "/save/two.json", "also mine")
+    put(ROOT + "/apps/" + GAME + "/save/me.json", "newer")
+    through(i.delete(GAME, one))
+    through(i.update(GAME, one))
+    has(ROOT + "/apps/" + GAME, mixed(ONE, {"save/me.json": "newer", "save/two.json": "also mine"}))
+    assert tree(ROOT + "/badge_profiles/aside/" + GAME + "-1") == {"save/me.json": "mine"}
+    assert os.listdir(ROOT + "/badge_profiles/kept") == []
+
+
+def test_update_an_unloaded_app():
+    for card in (False, True):
+        b, i, one = shop_with()
+        if card:
+            insert()
+        b.begin(b.plan("x", [], {}))
+        b.finish()
+        place = b.places()[GAME][0]
+        assert (place != "off") == card
+        two = in_store(release("game", "1.10", TWO, "b"))[GAME]
+        through(i.update(GAME, two))
+        assert b.places()[GAME] == [place]
+        has(b.path(place) + "/" + GAME, mixed(TWO, {"save/me.json": "mine", "old.py": "was in one"}))
+        through(i.delete(GAME, two))
+        assert GAME not in b.places() and GAME not in b.load().get("away", {})
+        whole(b, ROOT)
+
+
+def test_a_bad_update_changes_nothing():
+    b, i, _ = shop_with()
+    at = ROOT + "/apps/" + GAME
+    was = tree(at)
+    entry = release("game", "1.10", TWO, "b")
+    two = in_store(entry)[GAME]
+    url, good = entry["tarballUrl"], shelf[entry["tarballUrl"]]
+    shelf[url] = good[:5000]
+    fails(i.update(GAME, two), "damaged")
+    del shelf[url]
+    fails(i.update(GAME, two), "404")
+    shelf[url] = good
+    real, installer_module.disk = installer_module.disk, lambda path: (4096, 90000)
+    try:
+        fails(i.update(GAME, two), "Badge needs")
+    finally:
+        installer_module.disk = real
+    real, installer_module.crc = installer_module.crc, lambda path: 1
+    try:
+        fails(i.update(GAME, two), "not written well")
+    finally:
+        installer_module.crc = real
+    n = 0
+    for _ in i.update(GAME, two):  # stopped at every step
+        assert i.sure or i.cut_short() or b.info(GAME)[1] == "1.10"
+    through(i.update(GAME, two))
+    assert not shelf["open"]
+    b, i, _ = shop_with()
+    while True:
+        steps = i.update(GAME, two)
+        for _ in range(n):
+            next(steps, None)
+        if not i.sure:
+            break
+        steps.close()
+        assert tree(at) == was and not i.cut_short(), n
+        n += 1
+    assert n > 10
+
+
+def test_the_store_pages():
+    b, _, _ = shop_with()
+    a = opened(b)
+    del resets[:]
+    real, app_module.get = app_module.get, shop
+    try:
+        online[0] = False
+        choose(a, "Update, delete apps")
+        assert "Connecting to Wi-Fi" in drawn(a) and "F: stop" in drawn(a)
+        for _ in range(30):
+            wait(a, 50)
+        tap(a, "CANCEL")
+        assert not a.work and a.error == "Stopped" and a.title == "Badge Profiles"
+        choose(a, "Update, delete apps")
+        for _ in range(600):
+            wait(a, 50)
+            drawn(a)
+        assert not a.work and a.error == "No Wi-Fi"
+        online[0] = True
+        two, tool = release("game", "1.10", TWO, "b"), release("tool", "1", ONE, "d")
+        as_the_store_does(ROOT, release("tool", "0.9", ONE), ONE, "Some_one_tool")
+        in_store(two, tool, release("other", "1", ONE))
+
+        def until_done():
+            for _ in range(400):
+                wait(a, 50)
+                drawn(a)
+                if not a.work:
+                    return
+            assert False
+
+        choose(a, "Update, delete apps")
+        until_done()
+        assert a.title == "2 to update" and [(r.text, r.right) for r in a.rows] == [
+            ("Update all", "2"), ("game", "update"), ("tool", "update")], a.rows
+        choose(a, "game")
+        assert (a.hint, a.rows[0].text, a.rows[0].right) == ("Here: 1.9", "Update to", "1.10")
+        tap(a, "CANCEL")
+        assert not resets
+        choose(a, "Update all")
+        wait(a, 50)
+        assert "game" in drawn(a)
+        until_done()
+        assert len(resets) == 1 and b.info(GAME)[1] == "1.10" and b.info("Some_one_tool")[1] == "1"
+        a = opened(b)
+        assert a.said == "3 files put aside" and "note" not in b.load(), (a.said, a.error, a.title)
+        choose(a, "Update, delete apps")
+        until_done()
+        assert a.title == "All up to date"
+        choose(a, "game")
+        choose(a, "Delete")
+        choose(a, "Yes")
+        until_done()
+        assert len(resets) == 2 and GAME not in b.places()
+        a = opened(b)
+        assert a.said == "Deleted, your files kept"
+        choose(a, "Update, delete apps")
+        until_done()
+        choose(a, "game")
+        assert [r.text for r in a.rows] == ["Install it", "Your files are kept"]
+        choose(a, "Install it")
+        until_done()
+        assert get(ROOT + "/apps/" + GAME + "/save/me.json") == "mine"
+        # One goes well and the next doesn't: the badge still has to restart
+        in_store(release("game", "1.11", TWO, "e"), release("tool", "2", ONE, "e"))
+        del shelf["https://store/tool-" + "e" * 40]
+        a = opened(b)
+        choose(a, "Update, delete apps")
+        until_done()
+        choose(a, "Update all")
+        n = len(resets)
+        until_done()
+        assert a.title == "Some are updated" and "404" in a.error and len(resets) == n
+        choose(a, "Restart the badge")
+        assert len(resets) == n + 1
+        # The power goes as the new one takes its place
+        put(b.home + "/new/" + GAME + "/app.py", "newest")
+        files.write(b.home + "/put.json", {"folder": GAME, "place": "apps", "kept": None})
+        a = opened(b)
+        assert a.title == "Update cut short"
+        choose(a, "Finish it")
+        until_done()
+        assert get(ROOT + "/apps/" + GAME + "/app.py") == "newest" and len(resets) == n + 2
+        # Or on its way to a card that is lost
+        put(b.home + "/new/" + GAME + "/app.py", "newer still")
+        files.write(b.home + "/put.json", {"folder": GAME, "place": "card:lost", "kept": None})
+        a = opened(b)
+        choose(a, "Keep it on the badge")
+        assert get(ROOT + "/apps_off/" + GAME + "/app.py") == "newer still" and a.title == "Badge Profiles"
+    finally:
+        app_module.get = real
+        online[0] = True
+
+
 # ---- cutting the power ---------------------------------------------------
 
 class Cut(Exception):
@@ -587,10 +989,10 @@ class Bench:
     """A badge and a card that can be switched off part way."""
     ROOT, CARD = "/cut", "/sdcard"
 
-    def __init__(self, vfs, card):
+    def __init__(self, vfs, card, blocks=96):
         self.vfs = vfs
         power[0] = None
-        self.flash, self.sd = bytearray(b"\xff" * (4096 * 96)), bytearray(512 * 1024) if card else None
+        self.flash, self.sd = bytearray(b"\xff" * (4096 * blocks)), bytearray(512 * 1024) if card else None
         vfs.VfsLfs2.mkfs(Disk(self.flash, 4096))
         if card:
             vfs.VfsFat.mkfs(Disk(self.sd, 512))
@@ -729,6 +1131,118 @@ def test_the_power_cut_at_every_write():
             (" from a card" if card else "",) + cut_everywhere(bench, plan, one, all_)))
 
 
+def test_the_power_cut_in_an_update():
+    try:
+        import vfs
+        vfs.VfsLfs2
+    except (ImportError, AttributeError):
+        print("(only on MicroPython)")
+        return
+    small = {k: v[:600] for k, v in TWO.items()}
+    two = in_store(release("game", "1.10", small, "b"))[GAME]
+    mine = {"save/me.json": "mine", "old.py": "was in one"}
+    for card in (False, True):
+        bench = Bench(vfs, card, 160)
+        b = bench.on()
+        stock(bench.ROOT)
+        shop_with(b)
+        bench.off()
+        b = bench.on()
+        if card:  # it is there, unloaded
+            b.begin(b.plan("x", [a for a in APPS], {}))
+            b.finish()
+        place = b.places()[GAME][0]
+        was = tree(b.path(place) + "/" + GAME)
+        bench.off()
+
+        def look(b, done):
+            """The old one or the new one is there, whole, unless a new copy is waiting to take its place."""
+            i = installer_module.Installer(b, shop)
+            job = i.cut_short()
+            if job:
+                assert not done
+                b.settle()
+                has(i.new + "/" + GAME, mixed(small, mine)) if files.exists(i.new + "/" + GAME) else None
+            at = b.places().get(GAME, [])
+            assert at or job and files.exists(i.new + "/" + GAME)
+            for p in at:
+                if b.info(GAME, p)[1] == "1.10":
+                    has(b.path(p) + "/" + GAME, mixed(small, mine))
+                else:
+                    assert tree(b.path(p) + "/" + GAME) == was
+            for a in APPS:
+                assert get("%s/apps/%s/files/mine.txt" % (bench.ROOT, a)) == "mine, " + a
+            return job
+
+        def update(b):
+            through(installer_module.Installer(b, shop).update(GAME, two))
+
+        def finish(b):
+            through(installer_module.Installer(b, shop).finish())
+
+        start = bench.image()
+        n = resumed = 0
+        while True:
+            n += 1
+            bench.image(start)
+            shelf["open"] = 0
+            if not bench.cut(n, update):
+                break
+            b = bench.on()
+            job = look(b, False)
+            bench.off()
+            if job:
+                resumed += 1
+                for again in (n * 7 % 23 + 1, n * 5 % 61 + 1):
+                    if not bench.cut(again, finish):
+                        break
+                    b = bench.on()
+                    job = look(b, False)
+                    bench.off()
+                    if not job:
+                        break
+                if job:
+                    b = bench.on()
+                    if installer_module.Installer(b, shop).cut_short():
+                        finish(b)
+                    bench.off()
+            else:
+                b = bench.on()
+                update(b)  # and it can be done again
+                bench.off()
+            b = bench.on()
+            look(b, True)
+            assert b.info(GAME)[1] == "1.10", n
+            bench.off()
+        print("update%s: power cut at %d writes, %d left to finish" % (" on a card" if card else "", n - 1, resumed))
+
+        bench.image(start)
+        b = bench.on()
+        update(b)
+        bench.off()
+        start = bench.image()
+        n = 0
+        while True:
+            n += 1
+            bench.image(start)
+            if not bench.cut(n, lambda b: through(installer_module.Installer(b, shop).delete(GAME, two))):
+                break
+            b = bench.on()
+            b.load()
+            b.settle()
+            i = installer_module.Installer(b, shop)
+            if GAME in b.places():
+                has(b.path(b.places()[GAME][0]) + "/" + GAME, mixed(small, mine))
+            else:
+                place, name = i.kept(GAME)
+                assert tree(i.home_of(place) + "/kept/" + name) == mine
+            through(i.update(GAME, two))  # either way it can be had again, with the user's files
+            has(b.path(b.places()[GAME][0]) + "/" + GAME, mixed(small, mine))
+            bench.off()
+        print("delete%s: power cut at %d writes" % (" on a card" if card else "", n - 1))
+    shelf["open"] = 0
+
+
 # ---- the pages -----------------------------------------------------------
 
 class Ctx:
@@ -796,6 +1310,7 @@ def typed(a, text):
 def opened(b):
     a = app_module.ProfilesApp()
     a.badge = b
+    a.installer = installer_module.Installer(b, shop)
     a.update(0)
     wait(a, 700)
     drawn(a)
@@ -805,7 +1320,7 @@ def opened(b):
 def test_the_pages():
     a = opened(fresh())
     del resets[:]
-    assert [r.text for r in a.rows] == ["Save as a new one", "Load, unload apps", "Unload to"]
+    assert [r.text for r in a.rows] == ["Save as a new one", "Load, unload apps", "Update, delete apps", "Unload to"]
     choose(a, "Save as a new one")
     typed(a, "")
     assert a.said == "Saved" and [(r.text, r.right) for r in a.rows][0] == ("Profile 1", "on")

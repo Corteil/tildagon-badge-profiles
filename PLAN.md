@@ -11,23 +11,19 @@ badge. Room is checked first. The settings and profiles are backed up to the car
 
 The user's files go with their app. Backing up only those needs stage 3, which knows which they are.
 
-## Stage 3: the app store
+## Stage 3: the app store (done, not yet tried on a badge)
 
-- **Update stored apps**, and loaded ones too if asked. The store's list has a `releaseHash` for each app: compare that
-  when it is known. The firmware's own check compares versions as text, and misses 1.9 to 1.10.
-- Unpack and check the new copy fully before it takes the old one's place. Keep the old one until the new one has run.
-- **Delete and reinstall**, chosen for each app: only the user's files are kept.
-- Which files are the user's: write down each file that came with an app, and its hash, when installing it. Whatever is
-  new or changed is the user's. For an app installed before, compare with the store's copy if the versions match. If in
-  doubt, it is the user's.
-- If both the user and an update changed a file, the user's stays, with the new one beside it.
-- The store names folders `owner_title`. Apps copied by hand have other names: link each to its store app once, or leave
-  it out.
+Updates for loaded and unloaded apps, and delete and reinstall with the user's files kept. How it tells whose a file is, is
+at the top of `installer.py`.
+
+Different from the first plan: the old copy isn't kept until the new one has run, as the app can't tell whether it has.
 
 ## Later
 
 - Profiles as files on a card, to set up another badge the same way
 - Running apps from the card
+- Linking an app copied by hand to its store app
+- Going back to the version before an update, with the old copy kept on the card
 - Sending a profile to other badges over ESP-NOW
 
 ## Found out on the way
@@ -38,3 +34,6 @@ written to the disk. Nothing is lost. So `Badge.settle()` writes first, before a
 A card is FAT, which can't rename in one go. So nothing there is renamed while it matters: `busy.json` on the card names a
 folder that is partly copied or partly deleted. It must never be written again while it is true: cut off, it would say
 nothing, and half an app would look whole.
+
+The store writes `metadata.json` and `tildagon.json` into an app and removes `tildagon.toml`, so those are never the user's.
+For apps on GitHub its `releaseHash` is the commit, which is also in the download; for those on Codeberg it is a tag.

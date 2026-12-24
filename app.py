@@ -5,18 +5,22 @@ import time
 import machine
 import settings
 import vfs
+import wifi
 from app import App
 from app_components.dialog import TextDialog
 from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 from system.eventbus import eventbus
 
 from .badge import Badge, Twice, on_card
+from .installer import Installer
+from .store import INDEX, fetch, index
 
 PAUSE, GAP = 500, 600  # ms: as the app opens, C and F are ignored until they have been up for PAUSE
 HELD = 1000  # ms: with no C or F for this long, its release was missed
 SHOWN, STEP, TOP = 5, 23, -48  # the rows on the screen at once, and where they go
 LONGEST = 18  # letters in a profile's name
 SLICE = 100  # ms of copying between two looks at the screen
+WIFI_WAIT, NET_WAIT = 25000, 15  # ms for the Wi-Fi to connect, s for the store to answer
 
 WHITE, GREY, BLUE = (0.92, 0.92, 0.92), (0.6, 0.6, 0.6), (0.65, 0.8, 1.0)
 GREEN, AMBER, RED = (0.3, 1, 0.4), (1, 0.75, 0.2), (1, 0.4, 0.3)
@@ -28,6 +32,21 @@ def cards():
     return [path for _, path in vfs.mount() if path.startswith("/sdcard")]
 
 
+def get(url):
+    """Something to read a download from."""
+    from requests import get
+    for _ in range(4):
+        # It would follow a redirect itself, but then wait for ever if that doesn't answer
+        r = get(url, timeout=NET_WAIT, allow_redirects=False)
+        if r.status_code == 200:
+            return r.raw
+        r.close()
+        url = r.headers.get("Location")
+        if not 300 < r.status_code < 400 or not url:
+            break
+    raise ValueError("The store said %d" % r.status_code)
+
+
 class Row:
     def __init__(self, text, do=None, right="", colour=WHITE):
         self.text, self.do, self.right, self.colour = text, do, right, colour
@@ -37,12 +56,16 @@ class ProfilesApp(App):
     def __init__(self):
         super().__init__()
         self.badge = Badge(settings, __file__.split("/")[-2], cards=cards, number=machine.unique_id().hex())
+        self.installer = Installer(self.badge, get)
+        self.store = {}        # the store's apps that matter here, by folder
         self.stack = []        # the pages gone through to get here: (how to make it, the row picked)
         self.make = self.main  # makes the page: title, rows and hint
         self.title, self.rows, self.hint, self.picked = "", [], "", 0
         self.error = self.said = ""
         self.dialog = self.named = None
-        self.work = None       # the steps of a switch, while it is done
+        self.work = None       # the steps of a switch or an update, while it is done
+        self.then = None       # what to do after it, if the badge isn't to restart
+        self.switching = False
         self.restart = self.shown = False
         self.done = self.total = 0  # bytes to copy
         self.down = {}         # C and F while down: when the badge last sent it. It repeats a held button
@@ -90,6 +113,11 @@ class ProfilesApp(App):
                 break
         else:
             return
+        if self.work and name == "CANCEL" and not self.switching and self.installer.sure and not self._repeated(name):
+            self.work.close()
+            self.work = None
+            self.stopped("Stopped")
+            return
         if self.dialog or self.work:
             return
         if name in ("UP", "DOWN"):
@@ -124,10 +152,17 @@ class ProfilesApp(App):
 
     def start(self):
         self.title, self.rows, self.hint = "Badge Profiles", [], "F: leave"
-        if self.badge.cut_short():
+        if self.installer.cut_short():
+            self.badge.settle()
+            self.make = self.half_put
+        elif self.badge.cut_short():
             self.badge.settle()
             self.make = self.cut
         self.refresh()
+        data = self.badge.load()
+        if data.get("note"):  # from before the badge restarted
+            self.said = data.pop("note")
+            self.badge.save(data)
 
     def refresh(self):
         self.title, self.rows, self.hint = self.make()
@@ -167,6 +202,7 @@ class ProfilesApp(App):
                             GREEN if right == "on" else AMBER if right else WHITE))
         rows.append(Row("Save as a new one", self.save_new, colour=BLUE))
         rows.append(Row("Load, unload apps", lambda: self.pick_apps(None), colour=BLUE))
+        rows.append(Row("Update, delete apps", self.open_store, colour=BLUE))
         if data["before"]:
             rows.append(Row("Put it back", self.put_back, colour=BLUE))
         to = data.get("to", "card")
@@ -264,9 +300,9 @@ class ProfilesApp(App):
     def pick_apps(self, name):
         """The apps with a tick: a profile's, or (None) those on the badge now."""
         b = self.badge
-        places, away = b.places(), b.load().get("away", {})
-        ticked = set(b.load()["profiles"][name]["apps"] if name else b.loaded())
-        every = [(b.info(a)[0], a, "" if a in places else "card out" if a in away else "gone")
+        places, data = b.places(), b.load()
+        ticked = set(data["profiles"][name]["apps"] if name else b.loaded())
+        every = [(b.info(a)[0], a, "" if a in places else "card out" if b.is_away(a, data) else "gone")
                  for a in set(places) | ticked]
         every.sort(key=lambda a: (a[0].lower(), a[1]))
 
@@ -293,6 +329,116 @@ class ProfilesApp(App):
             self.said = "Saved. Switch to use it" if name == data["current"] else "Saved"
 
         self.go(page)
+
+    # ---- the app store ---------------------------------------------------
+
+    def open_store(self):
+        self.store = {}
+
+        def steps():
+            i = self.installer
+            if not wifi.status():
+                wifi.connect()
+                start = time.ticks_ms()
+                while not wifi.status():
+                    if time.ticks_diff(time.ticks_ms(), start) > WIFI_WAIT:
+                        raise ValueError("No Wi-Fi")
+                    yield None
+            i.doing = "Asking the store"
+            yield None  # so that the screen says so
+            data = yield from fetch(get, INDEX)
+            self.store = index(data, i.wanted())
+
+        self.run(steps(), lambda: self.go(self.store_page))
+        self.installer.doing = "Connecting to Wi-Fi"
+
+    def store_page(self):
+        b, i = self.badge, self.installer
+        shown = {"update": ("update", AMBER), "latest": ("latest", GREY), "gone": ("deleted", RED)}
+        states = {a: i.state(a, item) for a, item in self.store.items()}
+        every = sorted((("update", "latest", "gone").index(states[a]), item["name"].lower(), a)
+                       for a, item in self.store.items())
+        old = [a for _, _, a in every if states[a] == "update"]
+        rows = [Row("Update all", lambda: self.install(old), str(len(old)), GREEN)] if len(old) > 1 else []
+        for _, _, a in every:
+            rows.append(Row(self.store[a]["name"], lambda a=a: self.go(lambda: self.store_app(a)), *shown[states[a]]))
+        if not rows:
+            return "No apps here", [], "None is from the store"
+        return "%d to update" % len(old) if old else "All up to date", rows, "C: choose   F: back"
+
+    def store_app(self, folder):
+        i, item = self.installer, self.store[folder]
+        state, there = i.state(folder, item), self.badge.info(folder)[1]
+        if state == "gone":
+            rows = [Row("Install it", lambda: self.install([folder]), item["version"], GREEN)]
+        else:
+            rows = [Row("Update to" if state == "update" else "Install again", lambda: self.install([folder]),
+                        item["version"], GREEN if state == "update" else BLUE),
+                    Row("Delete", lambda: self.sure("Delete it?", "Your files are kept", lambda: self.uninstall(folder)),
+                        colour=RED)]
+        if i.kept(folder):
+            rows.append(Row("Your files are kept", None, "go back in", GREY))
+        return item["name"], rows, "Here: " + there if state != "gone" else "F: back"
+
+    def install(self, folders):
+        i, b = self.installer, self.badge
+        lost = [a for a in folders if i.kept(a) and i.kept(a)[0] != "off" and i.kept(a)[0] not in b.cards_in()]
+
+        def steps():
+            i.aside = 0
+            for a in folders:
+                loaded = "off" not in b.places().get(a, ["apps"]) and not on_card(b.places().get(a, ["apps"])[0])
+                self.about = self.store[a]["name"]
+                self.done = 0
+                yield None
+                yield from i.update(a, self.store[a], a in lost)
+                self.restart = self.restart or loaded
+            self.note("%d file%s put aside" % (i.aside, "" if i.aside == 1 else "s") if i.aside else "Installed")
+
+        def go():
+            self.run(steps(), self.home)
+
+        if lost:
+            return self.go(lambda: ("Its card isn't in", [Row("Install anyway", go, colour=AMBER)],
+                                    "Your files are on it"))
+        go()
+
+    def uninstall(self, folder):
+        i = self.installer
+
+        def steps():
+            i.aside = 0
+            self.about = self.store[folder]["name"]
+            loaded = self.badge.places()[folder][0] == "apps"
+            yield from i.delete(folder, self.store[folder])
+            self.restart = loaded
+            self.note("Deleted" + (", your files kept" if i.kept(folder) else ""))
+
+        self.run(steps(), self.home)
+
+    def note(self, text):
+        """Something to say once the badge has restarted."""
+        data = self.badge.load()
+        data["note"] = text
+        self.badge.save(data)
+
+    def half_put(self):
+        """The power went as a new copy took its place."""
+        i = self.installer
+        job = i.cut_short()
+
+        def finish():
+            i.sure = False
+            self.run(i.finish(), self.home, job["place"] == "apps")
+
+        def without():
+            i.without_card()
+            self.home()
+
+        rows = [Row("Finish it", finish, colour=GREEN)]
+        if on_card(job["place"]) and job["place"] not in self.badge.cards_in():
+            rows = [Row("Put the card in", None, colour=AMBER), Row("Keep it on the badge", without, colour=BLUE)]
+        return "Update cut short", rows, job["folder"]
 
     # ---- switching -------------------------------------------------------
 
@@ -360,29 +506,49 @@ class ProfilesApp(App):
         return bool(switch["values"]) or any("apps" in m for m in switch["moves"])
 
     def set_to_work(self, total):
-        self.restart = self.touches(self.badge.cut_short())
-        self.done, self.total, self.shown = 0, total, False
-        self.work = self.badge.steps()
+        self.run(self.badge.steps(), None, self.touches(self.badge.cut_short()), total)
+
+    def run(self, steps, then, restart=False, total=0):
+        self.switching = then is None
+        self.work, self.then, self.restart = steps, then, restart
+        self.done, self.total, self.shown, self.about = 0, total, False, ""
+        self.installer.doing = "Starting"
+
+    def stopped(self, why):
+        """It didn't get to the end. Some apps may have been updated before that."""
+        restart = self.restart
+        if self.then and not restart and not self.installer.cut_short():
+            self.attempt(self.refresh)
+        else:
+            self.home()
+        if restart and not self.switching:
+            self.go(lambda: ("Some are updated", [Row("Restart the badge", machine.reset, colour=GREEN)], ""))
+        self.error = why
 
     def switch(self):
-        """Some of the switch, so that the screen keeps up."""
+        """Some of the work, so that the screen keeps up."""
         start = time.ticks_ms()
         try:
             while time.ticks_diff(time.ticks_ms(), start) < SLICE:
-                self.done += next(self.work)
+                n = next(self.work)
+                if n is None:
+                    self.shown = False
+                    break
+                self.done += n
         except StopIteration:
             self.work = None
             if self.restart:
                 machine.reset()  # nothing of an unloaded app may stay running
-            self.home()
-            self.said = "Done"
+            elif self.then:
+                return self.attempt(self.then)
+            if not self.then:
+                self.home()
+                self.said = "Done"
         except WRONG as e:
             self.work = None
-            self.home()
+            self.stopped("" if isinstance(e, Twice) else str(e) or type(e).__name__)
             if isinstance(e, Twice):
                 self.twice(e)
-            else:
-                self.error = str(e) or type(e).__name__
 
     # ---- drawing ---------------------------------------------------------
 
@@ -393,8 +559,14 @@ class ProfilesApp(App):
         if self.dialog:
             self.dialog.draw(ctx)
         elif self.work:
-            self.words(ctx, "Switching...", -20, 24, WHITE)
-            if self.done:
+            self.words(ctx, "Switching..." if self.switching else self.installer.doing, -20, 24 if self.switching else 20, WHITE)
+            if not self.switching:
+                self.words(ctx, self.about, -50, 16, BLUE, 180)
+                if self.done:
+                    self.words(ctx, "%d KB" % (self.done // 1024), 8, 16, BLUE)
+                if self.installer.sure:
+                    self.words(ctx, "F: stop", 93, 13, GREY)
+            elif self.done:
                 self.words(ctx, "Copied %d KB" % (self.done // 1024) + (
                     " of %d" % (self.total // 1024) if self.total else ""), 8, 16, BLUE)
                 self.words(ctx, "Leave the SD card in", 32, 15, AMBER)

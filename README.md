@@ -3,7 +3,7 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.2.0, stages 1 and 2 of [the plan](PLAN.md). Tested on a computer only, not yet on a badge.** Try it first with apps
+**Status: 0.3.0, all three stages of [the plan](PLAN.md). Tested on a computer only, not yet on a badge.** Try it first with apps
 you can afford to lose.
 
 ## Install
@@ -12,7 +12,7 @@ Copy the folder to the badge as `/apps/badge_profiles` and restart it:
 
 ```
 mpremote fs mkdir :/apps/badge_profiles
-mpremote fs cp __init__.py app.py badge.py files.py metadata.json tildagon.toml :/apps/badge_profiles/
+mpremote fs cp __init__.py app.py badge.py files.py installer.py store.py metadata.json tildagon.toml :/apps/badge_profiles/
 mpremote reset
 ```
 
@@ -23,6 +23,7 @@ Up and down pick a line, C chooses it, F goes back.
 - **Save as a new one**: the badge as it is now. With no name typed it is "Profile 1" and so on.
 - **A profile**: switch to it, pick its apps, save over it, rename or delete it. Deleting one deletes no app.
 - **Load, unload apps**: without a profile.
+- **Update, delete apps**: from the app store, over Wi-Fi. See below.
 - **Put it back**: as the badge was before the last switch.
 - **Unload to**: the SD card, if one is in, or always the badge.
 - **Unloaded to card**: move the unloaded apps that are on the badge to the card, which frees their space.
@@ -63,7 +64,30 @@ A switch is written down before it starts. If the power goes part way, open the 
 
 If you uninstall this app, load your apps again first, or move them back to `/apps` yourself.
 
+## Updating, deleting and reinstalling
+
+**Update, delete apps** asks the app store about each of your apps that came from it, loaded or not. Update one or all of
+them, install one again, or delete one. F stops it at any time until the new copy goes in.
+
+- **An update** is downloaded, checked and built beside the old copy, with your files in it, and then takes its place. If
+  anything goes wrong before that, nothing has changed. It needs room on the badge for both copies for a moment, even for an
+  app on a card.
+- **Deleting** an app keeps your files, on the SD card if one is in, else on the badge. Install the app again from here and
+  they go back in. The app store itself doesn't know about them; if you use that, "Install again" here puts them back.
+
+Which files are yours? Each app installed from here has a list of the files it came with. Any file that is new or changed
+since then is yours, and it stays. Code that you changed gives way to the new code, and yours goes to
+`badge_profiles/aside`, on the card or the badge.
+
+The app store leaves no list. If its version is the one you have, the store's copy does as well. If not, nobody can tell who
+changed a file that differs from the new one: the new one is used, and the old one goes to `aside` unless it is code. So
+settings that an app keeps in a file it came with can go back to the start at the first update. You are told how many files
+were put aside.
+
+Not covered: apps copied to the badge by hand under another name, backgrounds and patterns, and Badge Profiles itself. Like
+the badge's own app store, the download doesn't check the server's certificate.
+
 ## Tests
 
 `python3 tests/test_badge_profiles.py`, or with MicroPython for Linux, where it also cuts the power at every write of a
-switch, to the badge (LittleFS) and to a card (FAT).
+switch, an update and a delete, to the badge (LittleFS) and to a card (FAT).
