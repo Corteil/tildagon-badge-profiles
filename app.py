@@ -296,8 +296,8 @@ class ProfilesApp(App):
     def apps(self):
         """What can be done with the apps, without a profile."""
         rows = [Row("Load or unload", lambda: self.pick_apps(None), colour=BLUE),
-                Row("Update apps", lambda: self.open_store(lambda: self.go(self.update_page)), colour=BLUE),
-                Row("Delete apps", self.open_delete, colour=BLUE)]
+                Row("Update apps", lambda: self.open_list(self.update_page), colour=BLUE),
+                Row("Delete apps", lambda: self.open_list(self.delete_page), colour=BLUE)]
         if self.badge.cards():
             rows.append(Row("Library", lambda: self.go(self.library), str(len(self.installer.library())), BLUE))
         to = self.badge.load().get("to", "card")
@@ -452,12 +452,19 @@ class ProfilesApp(App):
         self.start_work(self.ask_store(), then)
         self.installer.doing = "Connecting to Wi-Fi"
 
-    def open_delete(self):
-        """From the saved list, if there is one: most of it needs no Wi-Fi."""
+    def open_list(self, page):
+        """A page of the saved list, if there is one: it opens at once, with no Wi-Fi."""
         self.store = self.installer.saved_store()
         if self.store:
-            return self.go(self.delete_page)
-        self.open_store(lambda: self.go(self.delete_page))
+            return self.go(page)
+        self.open_store(lambda: self.go(page))
+
+    def ask_again(self, folders):
+        """Before a download: the saved list has no manifests, and may be old. The library has its own."""
+        if [a for a in folders if "manifest" not in self.store[a]]:
+            yield from self.ask_store()
+            if [a for a in folders if a not in self.store]:
+                raise ValueError("No longer in the store")
 
     def new_list(self):
         def then():
@@ -477,9 +484,12 @@ class ProfilesApp(App):
         rows = [Row("Update all", lambda: self.install(old), str(len(old)), GREEN)] if len(old) > 1 else []
         for _, _, a in every:
             rows.append(Row(self.store[a]["name"], lambda a=a: self.go(lambda: self.store_app(a)), *shown[states[a]]))
-        if not rows:
-            return "No store apps", [], "Nothing to update"
-        return "%d to update" % len(old) if old else "All up to date", rows, "C: choose   F: back"
+        rows.insert(0, Row("Refresh list", self.new_list, colour=BLUE))
+        if not every:
+            return "No store apps", rows, "Nothing to update"
+        # A saved list can't tell that there is nothing newer
+        now = all("manifest" in item for item in self.store.values())
+        return "%d to update" % len(old) if old else "All up to date" if now else "Saved list", rows, "C: choose   F: back"
 
     def delete_page(self):
         """The apps that can be deleted: only what the store has can be told from the user's own files."""
@@ -500,7 +510,7 @@ class ProfilesApp(App):
         every = sorted((item["name"].lower(), a) for a, item in self.store.items())
         rows = [Row(self.store[a]["name"], lambda a=a: self.go(lambda: self.library_app(a)), self.store[a]["version"])
                 for _, a in every]
-        rows.append(Row("Add apps", lambda: self.open_store(lambda: self.go(self.add_page)), colour=BLUE))
+        rows.append(Row("Add apps", lambda: self.open_list(self.add_page), colour=BLUE))
         return "Library", rows, "C: choose   F: back"
 
     def library_app(self, folder):
@@ -535,12 +545,14 @@ class ProfilesApp(App):
         rows = [Row("Add all", lambda: self.add([a for _, a in every]), str(len(every)), GREEN)] if len(every) > 1 else []
         rows += [Row(self.store[a]["name"], lambda a=a: self.add([a]), "update" if a in have else "add",
                      AMBER if a in have else WHITE) for _, a in every]
-        return "Add to library" if every else "All in library", rows, "C: choose   F: back" if every else "F: back"
+        rows.insert(0, Row("Refresh list", self.new_list, colour=BLUE))
+        return "Add to library" if every else "All in library", rows, "C: choose   F: back"
 
     def add(self, folders):
         i = self.installer
 
         def steps():
+            yield from self.ask_again(folders)
             for a in folders:
                 self.about, self.done = self.store[a]["name"], 0
                 yield None
@@ -571,6 +583,7 @@ class ProfilesApp(App):
 
         def steps():
             i.aside, i.unsaved = 0, ""
+            yield from self.ask_again(folders)
             for a in folders:
                 loaded = "off" not in b.places().get(a, ["apps"]) and not on_card(b.places().get(a, ["apps"])[0])
                 self.about = self.store[a]["name"]

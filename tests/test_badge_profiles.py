@@ -964,8 +964,10 @@ def test_the_store_pages():
 
         from_apps(a, "Update apps")
         until_done()
+        choose(a, "Refresh list")  # the list was saved before tool was there
+        until_done()
         assert a.title == "2 to update" and [(r.text, r.right) for r in a.rows] == [
-            ("Update all", "2"), ("game", "update"), ("tool", "update")], a.rows
+            ("Refresh list", ""), ("Update all", "2"), ("game", "update"), ("tool", "update")], a.rows
         choose(a, "game")
         assert (a.hint, a.rows[0].text, a.rows[0].right) == ("Installed: 1.9", "Update to", "1.10")
         tap(a, "CANCEL")
@@ -978,8 +980,10 @@ def test_the_store_pages():
         a = opened(b)
         assert a.said == "3 files set aside" and "note" not in b.load(), (a.said, a.error, a.title)
         from_apps(a, "Update apps")
+        assert not a.work and a.title == "Saved list"  # at once, and it doesn't say what it can't know
+        choose(a, "Refresh list")
         until_done()
-        assert a.title == "All up to date"
+        assert a.title == "All up to date" and a.said == "List refreshed"
         choose(a, "game")
         assert [r.text for r in a.rows] == ["Reinstall"]
         tap(a, "CANCEL", "CANCEL")
@@ -1001,10 +1005,29 @@ def test_the_store_pages():
         until_done()
         assert [r.text for r in a.rows] == ["tool", "Refresh list"]  # it can't be deleted twice
         tap(a, "CANCEL")
+        online[0] = False
         from_apps(a, "Update apps")
-        until_done()
+        assert not a.work
         choose(a, "game")
         assert [r.text for r in a.rows] == ["Install", "Restores your files"]
+        choose(a, "Install")
+        for _ in range(600):
+            wait(a, 50)
+            drawn(a)
+        assert a.error == "No Wi-Fi" and GAME not in b.places()
+        online[0] = True
+        # The store may have changed since the list was saved
+        in_store(tool)
+        choose(a, "Install")
+        until_done()
+        assert a.error == "No longer in the store" and GAME not in b.places(), a.error
+        in_store(two, tool)
+        a = opened(b)
+        from_apps(a, "Update apps")
+        if "game" not in [r.text for r in a.rows]:
+            choose(a, "Refresh list")
+            until_done()
+        choose(a, "game")
         choose(a, "Install")
         until_done()
         assert get(ROOT + "/apps/" + GAME + "/save/me.json") == "mine"
@@ -1013,6 +1036,7 @@ def test_the_store_pages():
         del shelf["https://store/tool-" + "e" * 40]
         a = opened(b)
         from_apps(a, "Update apps")
+        choose(a, "Refresh list")
         until_done()
         choose(a, "Update all")
         n = len(resets)
@@ -1266,13 +1290,16 @@ def test_the_library_pages():
         choose(a, "Add apps")
         until_done()
         assert a.title == "Add to library" and [(r.text, r.right) for r in a.rows] == [
-            ("Add all", "2"), ("game", "add"), ("tool", "add")]
+            ("Refresh list", ""), ("Add all", "2"), ("game", "add"), ("tool", "add")]
+        tap(a, "CANCEL")
+        choose(a, "Add apps")  # now from the saved list, which has all it needs to ask for the rest
+        assert not a.work and a.title == "Add to library"
         choose(a, "tool")
         until_done()
-        assert a.said == "Saved to SD card" and [r.text for r in a.rows] == ["game"]
+        assert a.said == "Saved to SD card" and [r.text for r in a.rows] == ["Refresh list", "game"]
         choose(a, "game")
         until_done()
-        assert a.title == "All in library" and not a.rows and not resets
+        assert a.title == "All in library" and [r.text for r in a.rows] == ["Refresh list"] and not resets
         tap(a, "CANCEL")
         assert a.title == "Library" and [(r.text, r.right) for r in a.rows] == [
             ("game", "1.10"), ("tool", "1"), ("Add apps", "")]
