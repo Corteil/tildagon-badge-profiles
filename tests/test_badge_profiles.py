@@ -576,7 +576,7 @@ def test_the_pages_with_a_card():
     tap(a, "CANCEL")
     del card_in[:]
     choose(a, "Undo last change")
-    assert a.title == "Insert SD card" and (a.rows[0].text, a.rows[0].right) == ("serial link", "card out")
+    assert a.title == "Insert SD card" and (a.rows[0].text, a.rows[0].right) == ("serial link", "no card")
     tap(a, "CONFIRM", "CANCEL")
     insert()
     choose(a, "Undo last change")

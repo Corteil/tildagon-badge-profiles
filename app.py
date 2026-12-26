@@ -383,7 +383,7 @@ class ProfilesApp(App):
         b = self.badge
         places, data = b.places(), b.load()
         ticked = set(data["profiles"][name]["apps"] if name else b.loaded())
-        every = [(b.info(a)[0], a, "" if a in places else "card out" if b.is_away(a, data) else "missing")
+        every = [(b.info(a)[0], a, "" if a in places else "no card" if b.is_away(a, data) else "missing")
                  for a in set(places) | ticked]
         every.sort(key=lambda a: (a[0].lower(), a[1]))
 
@@ -546,7 +546,7 @@ class ProfilesApp(App):
         """What will change, before it does."""
         b, name = self.badge, plan["name"]
         if plan["away"]:
-            rows = [Row(b.info(a)[0], None, "card out", AMBER) for a in plan["away"]]
+            rows = [Row(b.info(a)[0], None, "no card", AMBER) for a in plan["away"]]
             return self.go(lambda: ("Insert SD card", rows, "F: back"))
         if not (plan["moves"] or plan["values"]):
             data = b.load()
