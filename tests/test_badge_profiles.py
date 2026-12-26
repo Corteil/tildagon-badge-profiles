@@ -1307,7 +1307,7 @@ def test_the_library_pages():
         from_apps(a, "Library")
         choose(a, "tool")
         choose(a, "Remove from card")
-        assert a.hint == "App stays on badge"
+        assert a.rows[1].text == "App stays on badge" and a.hint == "C: yes   F: back"
         choose(a, "Yes")
         assert a.title == "Library" and a.said == "Removed from card" and "Some_one_tool" in b.places()
         assert [r.text for r in a.rows] == ["game", "Add apps"]
@@ -1962,6 +1962,12 @@ def drawn(a):
     ctx = Ctx()
     a.draw(ctx)
     if not a.dialog and not a.work and a.title != "Update interrupted":  # which has a folder's name there
+        ctx.font_size = 20
+        if a.title.endswith("?"):  # the app's own words, but for "Delete <app>?"
+            assert a.fit(ctx, a.title, 150) == a.title or a.title.startswith("Delete "), "cut off: " + a.title
+        if a.hint.startswith("C: yes"):
+            ctx.font_size = 16
+            assert a.fit(ctx, a.rows[1].text, 178) == a.rows[1].text, "cut off: " + a.rows[1].text
         ctx.font_size = 13
         assert a.fit(ctx, a.hint, 130) == a.hint, "cut off: " + a.hint
         ctx.font_size = 14
@@ -2116,7 +2122,7 @@ def test_what_else_a_profile_may_keep():
     choose(a, "Wi-Fi")
     a.badge.settings.set("name", "Alex")
     choose(a, "Overwrite")
-    assert a.title == "Overwrite profile?"
+    assert a.title == "Overwrite it?"
     choose(a, "Yes")
     p = a.badge.load()["profiles"]["Work"]
     assert p["wifi"] is None and p["app_settings"] and p["settings"]["name"] == "Alex" and a.title == "Work"

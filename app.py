@@ -313,7 +313,7 @@ class ProfilesApp(App):
             Row("Choose apps", lambda: self.pick_apps(name), str(len(p["apps"]))),
             Row("Wi-Fi", lambda: self.toggle(name, "wifi"), on("wifi")),
             Row("App settings", lambda: self.toggle(name, "app_settings"), on("app_settings")),
-            Row("Overwrite", lambda: self.sure("Overwrite profile?", "With current setup",
+            Row("Overwrite", lambda: self.sure("Overwrite it?", "With current setup",
                                                   lambda: self.save_over(name))),
             Row("Rename", lambda: self.ask("New name", name, name, lambda new: self.rename(name, new))),
             Row("Delete profile", lambda: self.sure("Delete profile?", "Apps are not deleted", lambda: self.delete(name)),
@@ -321,7 +321,7 @@ class ProfilesApp(App):
         ], "C: choose   F: back"
 
     def sure(self, title, words, yes):
-        self.go(lambda: (title, [Row("Yes", yes, colour=RED)], words))
+        self.go(lambda: (title, [Row("Yes", yes, colour=RED), Row(words, None, colour=GREY)], "C: yes   F: back"))
 
     def save_new(self):
         data = self.badge.load()
@@ -509,7 +509,7 @@ class ProfilesApp(App):
         rows = [Row(text, lambda: self.install([folder]), item["version"], colour)]
         if i.kept(folder):
             rows.append(Row("Restores your files", None, "", GREY))
-        rows.append(Row("Remove from card", lambda: self.sure("Remove from card?", "App stays on badge" if not gone
+        rows.append(Row("Remove from card", lambda: self.sure("Remove it?", "App stays on badge" if not gone
                         else "Not on the badge", lambda: self.take_out(folder)), colour=RED))
         return item["name"], rows, "F: back" if gone else "Installed: " + there
 
@@ -638,9 +638,9 @@ class ProfilesApp(App):
         names = sorted((app["name"].lower(), a) for a, app in got["apps"].items())
 
         def page():
-            rows = [Row("Everything", lambda: sure("Restore everything?", [a for _, a in names], True), str(len(names)), GREEN),
-                    Row("Settings, profiles", lambda: sure("Restore settings?", [], True), colour=BLUE)]
-            return "Restore", rows + [Row(got["apps"][a]["name"], lambda a=a: sure("Restore this app?", [a], False),
+            rows = [Row("Everything", lambda: sure("Restore all?", [a for _, a in names], True), str(len(names)), GREEN),
+                    Row("Settings, profiles", lambda: sure("Settings back?", [], True), colour=BLUE)]
+            return "Restore", rows + [Row(got["apps"][a]["name"], lambda a=a: sure("Restore app?", [a], False),
                                           got["apps"][a]["version"]) for _, a in names], "C: choose   F: back"
 
         def sure(title, apps, settings):
