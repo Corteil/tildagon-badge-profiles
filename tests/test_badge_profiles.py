@@ -874,7 +874,7 @@ def test_a_bad_update_changes_nothing():
     del shelf[url]
     fails(i.update(GAME, two), "404")
     shelf[url] = good
-    real, installer_module.disk = installer_module.disk, lambda path: (4096, 90000)
+    real, installer_module.disk = installer_module.disk, lambda path: (4096, 60000)
     try:
         fails(i.update(GAME, two), "Badge needs")
     finally:

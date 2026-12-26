@@ -14,7 +14,7 @@ whose a file is if it is in both and differs: the new one is used and the old on
 import json
 import os
 
-from .badge import SPARE_ROOM, Twice, on_card
+from .badge import Twice, on_card
 from .files import copy, copy_file, crc, disk, exists, folder_for, make, read, remove, size, walk, write
 from .store import fetch, look, members, newer
 
@@ -207,7 +207,7 @@ class Installer:
         remove(self.new)
         sizes = [n for n, _ in new.values()] + [os.stat(at + "/" + p)[6] for p, at in keep.items() if p[-1] != "/"]
         also = [] if b.a_card() else [os.stat(at + "/" + p)[6] for at, p in aside] + [new[p][0] for p in beaten]
-        self.room(sizes + also + [4096] * 3, b.root, SPARE_ROOM)
+        self.room(sizes + also + [4096] * 3, b.root, LITTLE_ROOM)  # the old copy's room comes back after it
         yield from self.put_aside(folder, aside, beaten, data)
         self.doing = "Installing"
         make(b.home)
