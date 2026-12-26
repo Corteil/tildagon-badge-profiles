@@ -22,11 +22,12 @@ Up and down pick a line, C chooses it, F goes back.
 
 - **New profile**: the badge as it is now. With no name typed it is "Profile 1" and so on.
 - **A profile**: switch to it, pick its apps, save over it, rename or delete it. Deleting one deletes no app.
-- **Load, unload apps**: without a profile.
-- **Update, delete apps**: from the app store, over Wi-Fi. See below.
 - **Put it back**: as the badge was before the last switch.
-- **Unload to**: the SD card, if one is in, or always the badge.
-- **Unloaded to card**: move the unloaded apps that are on the badge to the card, which frees their space.
+- **Apps**: what can be done without a profile:
+  - **Load, unload**: pick which apps are loaded.
+  - **Update, delete**: from the app store, over Wi-Fi. See below.
+  - **Unload to**: the SD card, if one is in, or always the badge.
+  - **Unloaded to card**: move the unloaded apps that are on the badge to the card, which frees their space.
 
 You see what will change before it does. Then the badge restarts, so that nothing of an unloaded app stays running.
 Moving unloaded apps to the card needs no restart.
@@ -66,7 +67,7 @@ If you uninstall this app, load your apps again first, or move them back to `/ap
 
 ## Updating, deleting and reinstalling
 
-**Update, delete apps** asks the app store about each of your apps that came from it, loaded or not. Update one or all of
+**Update, delete**, under **Apps**, asks the app store about each of your apps that came from it, loaded or not. Update one or all of
 them, install one again, or delete one. F stops it at any time until the new copy goes in.
 
 - **An update** is downloaded, checked and built beside the old copy, with your files in it, and then takes its place. If

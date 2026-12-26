@@ -208,16 +208,21 @@ class ProfilesApp(App):
             rows.append(Row(name, lambda n=name: self.go(lambda: self.profile(n)), right,
                             GREEN if right == "on" else AMBER if right else WHITE))
         rows.append(Row("New profile", self.save_new, colour=BLUE))
-        rows.append(Row("Load, unload apps", lambda: self.pick_apps(None), colour=BLUE))
-        rows.append(Row("Update, delete apps", self.open_store, colour=BLUE))
+        rows.append(Row("Apps", lambda: self.go(self.apps), colour=BLUE))
         if data["before"]:
             rows.append(Row("Put it back", self.put_back, colour=BLUE))
-        to = data.get("to", "card")
+        return "Badge Profiles", rows, "C: choose   F: leave"
+
+    def apps(self):
+        """What can be done with the apps, without a profile."""
+        rows = [Row("Load, unload", lambda: self.pick_apps(None), colour=BLUE),
+                Row("Update, delete", self.open_store, colour=BLUE)]
+        to = self.badge.load().get("to", "card")
         rows.append(Row("Unload to", self.unload_to, "badge" if to == "badge" else "SD card" if self.badge.cards()
                         else "badge, no card", BLUE))
         if self.badge.cards() and "off" in [p for places in self.badge.places().values() for p in places]:
             rows.append(Row("Unloaded to card", lambda: self.review(self.badge.plan_to_card()), colour=BLUE))
-        return "Badge Profiles", rows, "C: choose   F: leave"
+        return "Apps", rows, "C: choose   F: back"
 
     def unload_to(self):
         data = self.badge.load()
