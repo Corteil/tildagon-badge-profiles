@@ -420,7 +420,10 @@ class ProfilesApp(App):
         def steps():
             i = self.installer
             if not wifi.status():
-                wifi.connect()
+                try:
+                    wifi.connect()
+                except OSError:  # the badge is still trying since it started, and won't be asked twice
+                    pass
                 start = time.ticks_ms()
                 while not wifi.status():
                     if time.ticks_diff(time.ticks_ms(), start) > WIFI_WAIT:

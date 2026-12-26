@@ -920,6 +920,34 @@ def test_the_store_pages():
             wait(a, 50)
             drawn(a)
         assert not a.work and a.error == "No Wi-Fi"
+
+        def refuses():
+            raise OSError("Wifi Internal State Error")
+
+        connect, app_module.wifi.connect = app_module.wifi.connect, refuses  # the badge is already trying
+        try:
+            from_apps(a, "Update apps")
+            wait(a, 50)
+            assert a.work and "Connecting to Wi-Fi" in drawn(a)
+            tap(a, "CANCEL")
+            assert not a.work and a.error == "Stopped" and a.title == "Apps"
+            from_apps(a, "Update apps")
+            for _ in range(600):
+                wait(a, 50)
+                drawn(a)
+            assert not a.work and a.error == "No Wi-Fi", a.error
+            from_apps(a, "Update apps")
+            wait(a, 50)
+            online[0] = True  # it gets there by itself
+            for _ in range(20):
+                wait(a, 50)
+                drawn(a)
+            assert "Wi-Fi" not in a.error, a.error
+            if a.work:
+                tap(a, "CANCEL")
+        finally:
+            app_module.wifi.connect = connect
+        a = opened(b)
         online[0] = True
         two, tool = release("game", "1.10", TWO, "b"), release("tool", "1", ONE, "d")
         as_the_store_does(ROOT, release("tool", "0.9", ONE), ONE, "Some_one_tool")
