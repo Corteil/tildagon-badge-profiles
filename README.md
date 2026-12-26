@@ -3,8 +3,8 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.4.0, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
-profiles, the SD card, updating, deleting and reinstalling apps, and the saved list. On one with the badge's ordinary firmware
+**Status: 0.5.0, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
+profiles, the SD card, updating, deleting and reinstalling apps, and the saved list; not yet the library of 0.5.0. On one with the badge's ordinary firmware
 (v2.2.1-rc1), with 0.3.1: opening it, saving a profile and the store list. Try it first with apps you can afford to lose.
 
 ## Install
@@ -85,6 +85,10 @@ Update one or all of them, or reinstall one, even one you deleted. F stops it at
   For any other the store is asked first, to know which files are yours.
 - **Deleting** an app keeps your files, on the SD card if one is in, else on the badge. Install the app again from here and
   they go back in. The app store itself doesn't know about them; if you use that, "Reinstall" here puts them back.
+
+- **Library**, there when an SD card is in, has the apps you have downloaded: each one that you install or update with the card
+  in is kept on it, just the newest copy. They install with no Wi-Fi, also on another badge. **Add apps** downloads the newest
+  release of apps you have, and leaves the badge as it is. **Remove from card** doesn't touch the app on the badge.
 
 Which files are yours? Each app installed from here has a list of the files it came with. Any file that is new or changed
 since then is yours, and it stays. Code that you changed gives way to the new code, and yours goes to

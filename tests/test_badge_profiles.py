@@ -1129,6 +1129,157 @@ def full(path, what):
     raise OSError(28)
 
 
+def test_the_library():
+    """What is downloaded with a card in stays on it, the newest only, and installs with no Wi-Fi."""
+    b, i, _ = shop_with()
+    at = insert() + "/badge_profiles/library"
+    two = release("game", "1.10", TWO, "b")
+    items = in_store(two)
+    assert i.library() == {}
+    through(i.update(GAME, items[GAME]))
+    assert sorted(os.listdir(at)) == [GAME + ".json", GAME + ".tgz"] and not i.unsaved
+    assert i.library()[GAME]["version"] == "1.10" and i.library()[GAME]["saved"]
+    assert "saved" not in files.read(at + "/" + GAME + ".json")
+    asked = shelf["asked"]
+    through(i.update(GAME, items[GAME]))  # the same release again: from the card
+    assert shelf["asked"] == asked
+    # A newer one takes its place
+    three = in_store(release("game", "1.11", ONE, "c"))
+    through(i.add(GAME, three[GAME]))
+    assert b.info(GAME)[1] == "1.10" and i.library()[GAME]["version"] == "1.11"
+    assert len(os.listdir(at)) == 2 and not shelf["open"]
+    # Stopped at any step, the library has the old one, the new one, or none, but never half of one
+    n = 0
+    while True:
+        through(i.add(GAME, three[GAME]))
+        steps = i.add(GAME, in_store(two)[GAME])
+        ended = False
+        for _ in range(n):
+            if next(steps, "end") == "end":
+                ended = True
+                break
+        steps.close()
+        got = i.library().get(GAME)
+        if got:
+            through(i.from_library(GAME, got))
+        if ended:
+            assert got["version"] == "1.10"
+            break
+        n += 1
+    assert n > 3
+    # Damaged: the store's is used instead, or it says so if it was to come from the card
+    good = open(at + "/" + GAME + ".tgz", "rb").read()
+    with open(at + "/" + GAME + ".tgz", "wb") as f:
+        f.write(good[:-20])
+    item = i.library()[GAME]
+    before = tree(ROOT + "/apps/" + GAME)
+    fails(i.update(GAME, item), "Saved copy is damaged")
+    assert tree(ROOT + "/apps/" + GAME) == before
+    asked = shelf["asked"]
+    through(i.update(GAME, in_store(two)[GAME]))
+    assert shelf["asked"] == asked + 1
+    # Full, or the card fails: it is installed all the same, and the old copy is still there
+    real = installer_module.disk
+    installer_module.disk = lambda path: (4096, 4096 if path == card_in[0] else 10000000)
+    try:
+        through(i.update(GAME, three[GAME] if files.exists(at) and in_store(release("game", "1.11", ONE, "c")) else None))
+    finally:
+        installer_module.disk = real
+    assert b.info(GAME)[1] == "1.11" and i.unsaved == "SD card full" and i.library()[GAME]["version"] == "1.10"
+    i.unsaved = ""
+    write, installer_module.write = installer_module.write, lambda path, what: full(path, what) if "library" in path else write(path, what)
+    try:
+        through(i.update(GAME, in_store(release("game", "1.12", TWO, "e"))[GAME]))
+    finally:
+        installer_module.write = write
+    assert b.info(GAME)[1] == "1.12" and i.unsaved == "SD card error" and GAME not in i.library()
+    for bad in ("{", "[]", "{}", '{"name": "x", "version": "1", "url": "", "hash": "", "manifest": 1}'):
+        put(at + "/" + GAME + ".json", bad)
+        assert i.library() == {}, bad
+
+
+def test_the_library_pages():
+    b, i, _ = shop_with()
+    a = opened(b)
+    choose(a, "Apps")
+    assert "Library" not in [r.text for r in a.rows]  # no card
+    insert()
+    as_the_store_does(ROOT, release("tool", "1", ONE, "d"), ONE, "Some_one_tool")
+    in_store(release("game", "1.10", TWO, "b"), release("tool", "1", ONE, "d"))
+    real, app_module.get = app_module.get, shop
+    del resets[:]
+
+    def until_done():
+        for _ in range(700):
+            wait(a, 50)
+            drawn(a)
+            if not a.work:
+                return
+        assert False
+
+    try:
+        online[0] = True
+        a = opened(b)
+        from_apps(a, "Library")
+        assert [r.text for r in a.rows] == ["Add apps"]
+        choose(a, "Add apps")
+        until_done()
+        assert a.title == "Add to library" and [(r.text, r.right) for r in a.rows] == [
+            ("Add all", "2"), ("game", "add"), ("tool", "add")]
+        choose(a, "tool")
+        until_done()
+        assert a.said == "Saved to SD card" and [r.text for r in a.rows] == ["game"]
+        choose(a, "game")
+        until_done()
+        assert a.title == "All in library" and not a.rows and not resets
+        tap(a, "CANCEL")
+        assert a.title == "Library" and [(r.text, r.right) for r in a.rows] == [
+            ("game", "1.10"), ("tool", "1"), ("Add apps", "")]
+        assert b.info(GAME)[1] == "1.9"  # nothing on the badge has changed
+        # The rest with no Wi-Fi and no store
+        online[0] = False
+        asked = shelf["asked"]
+        choose(a, "tool")
+        assert a.rows[0].text == "Reinstall"
+        tap(a, "CANCEL")
+        choose(a, "game")
+        assert (a.rows[0].text, a.rows[0].right, a.hint) == ("Update to", "1.10", "Installed: 1.9")
+        choose(a, "Update to")
+        until_done()
+        assert b.info(GAME)[1] == "1.10" and len(resets) == 1 and shelf["asked"] == asked
+        assert get(ROOT + "/apps/" + GAME + "/save/me.json") == "mine"
+        put(ROOT + "/apps/" + GAME + "/metadata.json", '{"name": "game", "version": "2"}')
+        a = opened(b)
+        from_apps(a, "Library")
+        choose(a, "game")
+        assert a.rows[0].text == "Go back to"
+        # On a badge that has never had it
+        files.remove(ROOT + "/apps/" + GAME)
+        a = opened(b)
+        from_apps(a, "Library")
+        choose(a, "game")
+        assert a.rows[0].text == "Install"
+        choose(a, "Install")
+        until_done()
+        assert b.info(GAME)[1] == "1.10" and shelf["asked"] == asked
+        a = opened(b)
+        from_apps(a, "Library")
+        choose(a, "tool")
+        choose(a, "Remove from card")
+        assert a.hint == "App stays on badge"
+        choose(a, "Yes")
+        assert a.title == "Library" and a.said == "Removed from card" and "Some_one_tool" in b.places()
+        assert [r.text for r in a.rows] == ["game", "Add apps"]
+        choose(a, "game")
+        del card_in[:]  # pulled out
+        choose(a, "Reinstall")
+        until_done()
+        assert a.error == "Reinsert the SD card" and b.info(GAME)[1] == "1.10", (a.title, a.error)
+    finally:
+        app_module.get = real
+        online[0] = True
+
+
 # ---- cutting the power ---------------------------------------------------
 
 class Cut(Exception):
