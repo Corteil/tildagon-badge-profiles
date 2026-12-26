@@ -1422,11 +1422,11 @@ def test_a_slow_badge():
 def test_the_pages():
     a = opened(fresh())
     del resets[:]
-    assert [r.text for r in a.rows] == ["Save as a new one", "Load, unload apps", "Update, delete apps", "Unload to"]
-    choose(a, "Save as a new one")
+    assert [r.text for r in a.rows] == ["New profile", "Load, unload apps", "Update, delete apps", "Unload to"]
+    choose(a, "New profile")
     typed(a, "")
     assert a.said == "Saved" and [(r.text, r.right) for r in a.rows][0] == ("Profile 1", "on")
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "Work" + "x" * 40)
     choose(a, "Workxxxxxxxxxxxxxx")
     choose(a, "Rename")
@@ -1472,7 +1472,7 @@ def test_the_pages():
 
 def test_what_else_a_profile_may_keep():
     a = opened(fresh())
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "Work")
     choose(a, "Work")
     choose(a, "Wi-Fi")
@@ -1497,12 +1497,12 @@ def test_what_else_a_profile_may_keep():
 def test_names():
     a = opened(fresh())
     for name in ("One", "Two"):
-        choose(a, "Save as a new one")
+        choose(a, "New profile")
         typed(a, name)
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "One")
     assert a.error == "That name is taken"
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, False)
     assert len(a.badge.load()["profiles"]) == 2 and not a.dialog
     choose(a, "Two")
@@ -1513,7 +1513,7 @@ def test_names():
 
 def test_a_missing_app():
     a = opened(fresh())
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "Work")
     wipe(ROOT + "/apps/serial_link")
     os.rmdir(ROOT + "/apps/serial_link")
@@ -1565,7 +1565,7 @@ def test_cut_short_and_installed_again():
 def test_twice_before_a_switch():
     b = fresh()
     a = opened(b)
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "Work")
     put(ROOT + "/apps_off/serial_link/app.py", "# older")
     a.badge.settings.set("name", "Alex")

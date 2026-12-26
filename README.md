@@ -20,7 +20,7 @@ mpremote reset
 
 Up and down pick a line, C chooses it, F goes back.
 
-- **Save as a new one**: the badge as it is now. With no name typed it is "Profile 1" and so on.
+- **New profile**: the badge as it is now. With no name typed it is "Profile 1" and so on.
 - **A profile**: switch to it, pick its apps, save over it, rename or delete it. Deleting one deletes no app.
 - **Load, unload apps**: without a profile.
 - **Update, delete apps**: from the app store, over Wi-Fi. See below.

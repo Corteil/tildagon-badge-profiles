@@ -207,7 +207,7 @@ class ProfilesApp(App):
                 right = "on" if sorted(data["profiles"][name]["apps"]) == loaded else "changed"
             rows.append(Row(name, lambda n=name: self.go(lambda: self.profile(n)), right,
                             GREEN if right == "on" else AMBER if right else WHITE))
-        rows.append(Row("Save as a new one", self.save_new, colour=BLUE))
+        rows.append(Row("New profile", self.save_new, colour=BLUE))
         rows.append(Row("Load, unload apps", lambda: self.pick_apps(None), colour=BLUE))
         rows.append(Row("Update, delete apps", self.open_store, colour=BLUE))
         if data["before"]:
