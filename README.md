@@ -5,7 +5,7 @@ one to another in one go: a few apps for camp, others for the workbench.
 
 **Status: 0.6.1, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
 profiles, the SD card, updating, deleting and reinstalling apps, the saved list, the library, the compiled app, making a backup, and
-restoring one app and the settings from it (not yet everything at once, or on another badge). On one with
+restoring one app, the settings or everything from it (not yet on a wiped or another badge). On one with
 the badge's ordinary firmware (v2.2.1-rc1): opening it, profiles, the store list, and the encryption. Try it first with
 apps you can afford to lose.
 
