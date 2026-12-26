@@ -14,7 +14,7 @@ from system.scheduler import scheduler
 
 from .badge import Badge, Twice, on_card
 from .installer import Installer
-from .store import INDEX, fetch, index
+from .store import INDEX, fetch, index, newer
 
 PAUSE, GAP = 500, 600  # ms: as the app opens, C and F are ignored until they have been up for PAUSE
 HELD = 1000  # ms: with no C or F for this long, its release was missed
@@ -286,6 +286,8 @@ class ProfilesApp(App):
         rows = [Row("Load or unload", lambda: self.pick_apps(None), colour=BLUE),
                 Row("Update apps", lambda: self.open_store(lambda: self.go(self.update_page)), colour=BLUE),
                 Row("Delete apps", self.open_delete, colour=BLUE)]
+        if self.badge.cards():
+            rows.append(Row("Library", lambda: self.go(self.library), str(len(self.installer.library())), BLUE))
         to = self.badge.load().get("to", "card")
         rows.append(Row("Unload to", self.unload_to, "badge" if to == "badge" else "SD card" if self.badge.cards()
                         else "badge, no card", BLUE))
@@ -416,6 +418,7 @@ class ProfilesApp(App):
     def ask_store(self):
         """Get the store's list, and save it. If that fails, the one there was stays."""
         i = self.installer
+        i.sure = True
         i.doing = "Connecting to Wi-Fi"
         if not wifi.status():
             try:
@@ -477,6 +480,67 @@ class ProfilesApp(App):
         rows.append(Row("Refresh list", self.new_list, colour=BLUE))  # for an app installed since it was saved
         return "Delete an app" if here else "Nothing to delete", rows, "C: choose   F: back"
 
+    # ---- the library on the SD card --------------------------------------
+
+    def library(self):
+        """The downloads on the card: they need no Wi-Fi."""
+        self.store = self.installer.library()
+        every = sorted((item["name"].lower(), a) for a, item in self.store.items())
+        rows = [Row(self.store[a]["name"], lambda a=a: self.go(lambda: self.library_app(a)), self.store[a]["version"])
+                for _, a in every]
+        rows.append(Row("Add apps", lambda: self.open_store(lambda: self.go(self.add_page)), colour=BLUE))
+        return "Library", rows, "C: choose   F: back"
+
+    def library_app(self, folder):
+        i, item = self.installer, self.store[folder]
+        gone, there = i.state(folder, item) == "gone", self.badge.info(folder)[1]
+        if gone:
+            text, colour = "Install", GREEN
+        elif newer(item["version"], there):
+            text, colour = "Update to", GREEN
+        elif newer(there, item["version"]):
+            text, colour = "Go back to", AMBER
+        else:
+            text, colour = "Reinstall", BLUE
+        rows = [Row(text, lambda: self.install([folder]), item["version"], colour)]
+        if i.kept(folder):
+            rows.append(Row("Restores your files", None, "", GREY))
+        rows.append(Row("Remove from card", lambda: self.sure("Remove from card?", "App stays on badge" if not gone
+                        else "Not on the badge", lambda: self.take_out(folder)), colour=RED))
+        return item["name"], rows, "F: back" if gone else "Installed: " + there
+
+    def take_out(self, folder):
+        self.installer.unshelve(folder)
+        self.stack.pop()  # its own page
+        self.back()
+        self.said = "Removed from card"
+
+    def add_page(self):
+        """The apps whose newest release isn't in the library."""
+        have = self.installer.library()
+        every = sorted((item["name"].lower(), a) for a, item in self.store.items()
+                       if have.get(a, {}).get("hash") != item["hash"])
+        rows = [Row("Add all", lambda: self.add([a for _, a in every]), str(len(every)), GREEN)] if len(every) > 1 else []
+        rows += [Row(self.store[a]["name"], lambda a=a: self.add([a]), "update" if a in have else "add",
+                     AMBER if a in have else WHITE) for _, a in every]
+        return "Add to library" if every else "All in library", rows, "C: choose   F: back" if every else "F: back"
+
+    def add(self, folders):
+        i = self.installer
+
+        def steps():
+            for a in folders:
+                self.about, self.done = self.store[a]["name"], 0
+                yield None
+                yield from i.add(a, self.store[a])
+
+        def then():
+            self.picked = 0
+            self.refresh()
+            self.said = "Saved to SD card"
+
+        self.start_work(steps(), then)
+
     def store_app(self, folder):
         i, item = self.installer, self.store[folder]
         state, there = i.state(folder, item), self.badge.info(folder)[1]
@@ -494,7 +558,7 @@ class ProfilesApp(App):
         lost = [a for a in folders if i.kept(a) and i.kept(a)[0] != "off" and i.kept(a)[0] not in b.cards_in()]
 
         def steps():
-            i.aside = 0
+            i.aside, i.unsaved = 0, ""
             for a in folders:
                 loaded = "off" not in b.places().get(a, ["apps"]) and not on_card(b.places().get(a, ["apps"])[0])
                 self.about = self.store[a]["name"]
@@ -502,7 +566,8 @@ class ProfilesApp(App):
                 yield None
                 yield from i.update(a, self.store[a], a in lost)
                 self.restart = self.restart or loaded
-            self.note("%d file%s set aside" % (i.aside, "" if i.aside == 1 else "s") if i.aside else "Installed")
+            self.note("%d file%s set aside" % (i.aside, "" if i.aside == 1 else "s") if i.aside
+                      else "Installed" + (", " + i.unsaved if i.unsaved else ""))
 
         def go():
             self.start_work(steps(), self.home)

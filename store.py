@@ -14,7 +14,19 @@ DAMAGED = "The download is damaged"
 
 
 def fetch(get, url):
-    """Download into memory. Yields the bytes as they come, and returns them all."""
+    """Download into memory. Yields the bytes as they come, and returns them all.
+
+    It tries twice: now and then the network lets one request down."""
+    for last in (False, True):
+        try:
+            return (yield from fetch_once(get, url))
+        except OSError:
+            if last:
+                raise ValueError("Store not answering")
+        yield None  # it may have taken a while: time for the screen, and for F
+
+
+def fetch_once(get, url):
     raw = get(url)
     data = bytearray()
     try:

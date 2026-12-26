@@ -64,6 +64,7 @@ class Installer:
         self.get = get      # gives something to read() and close() for a URL
         self.doing = ""     # for the screen
         self.aside = 0      # files put aside
+        self.unsaved = ""   # why a download isn't in the library on the card
         self.sure = True    # whether it can still be stopped with nothing changed
         self.new = badge.home + "/new"
         self.journal = badge.home + "/put.json"
@@ -143,6 +144,83 @@ class Installer:
         places = self.badge.places()[folder]
         return len(places) == 1 and not self.record(self.badge.path(places[0]) + "/" + folder)
 
+    # ---- the library: downloads kept on a card ---------------------------
+
+    def shelf(self):
+        """The library's folder on the card that is in, or None. It may not be there yet."""
+        place = self.badge.a_card()
+        return self.home_of(place) + "/library" if place else None
+
+    def library(self):
+        """{folder: item} of the downloads on the card, as in the store's list. Just the newest of each."""
+        out, at = {}, self.shelf()
+        if not at or not exists(at):
+            return out
+        for n in os.listdir(at):
+            if n.endswith(".json") and exists(at + "/" + n[:-5] + ".tgz"):
+                try:
+                    item = read(at + "/" + n)
+                    if isinstance(item["manifest"], dict) and not [k for k in LISTED if not isinstance(item[k], str)]:
+                        item["saved"] = True
+                        out[n[:-5]] = item
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+        return out
+
+    def shelve(self, folder, item, data):
+        """Put a download in the library, in place of the one before."""
+        at = self.shelf()
+        self.doing = "Saving to SD card"
+        yield 0
+        make(at[:-8])
+        make(at)
+        old = at + "/" + folder + ".tgz"
+        self.room([len(data), 4096] + ([-os.stat(old)[6]] if exists(old) else []), at[:-23])
+        self.unshelve(folder)
+        view = memoryview(data)
+        with open(at + "/" + folder + ".tgz", "wb") as f:
+            for n in range(0, len(data), 4096):
+                f.write(view[n:n + 4096])
+                yield 0
+        # Without its .json it counts for nothing, so what is there is always whole
+        write(at + "/" + folder + ".json", {k: item[k] for k in LISTED + ("manifest",)})
+
+    def unshelve(self, folder):
+        for end in (".json", ".json.new", ".tgz"):
+            remove_file(self.shelf() + "/" + folder + end)
+
+    def add(self, folder, item):
+        """Download an app to the library, and leave the badge as it is."""
+        self.sure = True
+        data, _ = yield from self.download(folder, item)
+        if not self.shelf():
+            raise ValueError("Reinsert the SD card")
+        yield from self.shelve(folder, item, data)
+
+    def from_library(self, folder, item):
+        """(the download, its files) if this very release is in the library, or None."""
+        got = self.library().get(folder)
+        if not got or got["hash"] != item["hash"] or got["version"] != item["version"]:
+            if item.get("saved"):
+                raise ValueError("Reinsert the SD card")
+            return None
+        self.doing = "Reading SD card"
+        yield 0
+        data = bytearray()
+        try:
+            with open(self.shelf() + "/" + folder + ".tgz", "rb") as f:
+                while True:
+                    piece = f.read(4096)
+                    if not piece:
+                        break
+                    data.extend(piece)
+                    yield len(piece)
+            return data, look(data, item["hash"])
+        except (OSError, ValueError):
+            if item.get("saved"):
+                raise ValueError("Saved copy is damaged")
+            return None  # then from the store
+
     # ---- sorting out -----------------------------------------------------
 
     def sources(self, folder, path, was, leave=False):
@@ -218,7 +296,10 @@ class Installer:
 
     # ---- update, and install again ---------------------------------------
 
-    def download(self, item):
+    def download(self, folder, item):
+        got = yield from self.from_library(folder, item)
+        if got:
+            return got
         self.doing = "Downloading"
         data = yield from fetch(self.get, item["url"])
         self.doing = "Checking"
@@ -234,7 +315,7 @@ class Installer:
             raise Twice(folder, places)
         place = places[0] if places else "apps"
         path = b.path(place) + "/" + folder if places else None
-        data, new = yield from self.download(item)
+        data, new = yield from self.download(folder, item)
         sources = self.sources(folder, path, self.was(path, item, new) if path else None, leave)
         keep, aside, beaten = yield from self.sort(sources, new)
         to = self.new + "/" + folder
@@ -272,6 +353,13 @@ class Installer:
         self.sure = False
         write(self.journal, {"folder": folder, "place": place, "kept": None if leave else self.kept(folder)})
         yield from self.finish()
+        try:  # last, and it is installed whatever happens here
+            if self.shelf() and self.library().get(folder, {}).get("hash") != item["hash"]:
+                yield from self.shelve(folder, item, data)
+        except ValueError:
+            self.unsaved = "SD card full"
+        except OSError:
+            self.unsaved = "SD card error"
 
     def cut_short(self):
         """{folder, place, kept} of a new copy that has not taken its place yet, or None."""
@@ -353,7 +441,7 @@ class Installer:
         if record:
             new = record["files"]
         else:
-            _, new = yield from self.download(item)
+            _, new = yield from self.download(folder, item)
         old_kept = self.kept(folder)
         if old_kept:
             self.home_of(old_kept[0])  # or its card has to go in
