@@ -909,13 +909,13 @@ def test_the_store_pages():
     real, app_module.get = app_module.get, shop
     try:
         online[0] = False
-        from_apps(a, "Update")
+        from_apps(a, "Update apps")
         assert "Connecting to Wi-Fi" in drawn(a) and "F: stop" in drawn(a)
         for _ in range(30):
             wait(a, 50)
         tap(a, "CANCEL")
         assert not a.work and a.error == "Stopped" and a.title == "Apps"
-        from_apps(a, "Update")
+        from_apps(a, "Update apps")
         for _ in range(600):
             wait(a, 50)
             drawn(a)
@@ -933,7 +933,7 @@ def test_the_store_pages():
                     return
             assert False
 
-        from_apps(a, "Update")
+        from_apps(a, "Update apps")
         until_done()
         assert a.title == "2 to update" and [(r.text, r.right) for r in a.rows] == [
             ("Update all", "2"), ("game", "update"), ("tool", "update")], a.rows
@@ -948,13 +948,13 @@ def test_the_store_pages():
         assert len(resets) == 1 and b.info(GAME)[1] == "1.10" and b.info("Some_one_tool")[1] == "1"
         a = opened(b)
         assert a.said == "3 files set aside" and "note" not in b.load(), (a.said, a.error, a.title)
-        from_apps(a, "Update")
+        from_apps(a, "Update apps")
         until_done()
         assert a.title == "All up to date"
         choose(a, "game")
         assert [r.text for r in a.rows] == ["Reinstall"]
         tap(a, "CANCEL", "CANCEL")
-        from_apps(a, "Delete")
+        from_apps(a, "Delete apps")
         until_done()
         assert a.title == "Delete an app" and [(r.text, r.right) for r in a.rows] == [("game", "1.10"), ("tool", "1")]
         choose(a, "game")
@@ -967,11 +967,11 @@ def test_the_store_pages():
         assert len(resets) == 2 and GAME not in b.places()
         a = opened(b)
         assert a.said == "Deleted, your files kept"
-        from_apps(a, "Delete")
+        from_apps(a, "Delete apps")
         until_done()
         assert [r.text for r in a.rows] == ["tool"]  # it can't be deleted twice
         tap(a, "CANCEL")
-        from_apps(a, "Update")
+        from_apps(a, "Update apps")
         until_done()
         choose(a, "game")
         assert [r.text for r in a.rows] == ["Install", "Restores your files"]
@@ -982,7 +982,7 @@ def test_the_store_pages():
         in_store(release("game", "1.11", TWO, "e"), release("tool", "2", ONE, "e"))
         del shelf["https://store/tool-" + "e" * 40]
         a = opened(b)
-        from_apps(a, "Update")
+        from_apps(a, "Update apps")
         until_done()
         choose(a, "Update all")
         n = len(resets)
@@ -1460,7 +1460,7 @@ def test_the_pages():
     del resets[:]
     assert [r.text for r in a.rows] == ["New profile", "Apps"]
     choose(a, "Apps")
-    assert [r.text for r in a.rows] == ["Load or unload", "Update", "Delete", "Unload to"]
+    assert [r.text for r in a.rows] == ["Load or unload", "Update apps", "Delete apps", "Unload to"]
     tap(a, "CANCEL")
     assert a.title == "Badge Profiles" and a.rows[a.picked].text == "Apps"
     choose(a, "New profile")
@@ -1528,9 +1528,9 @@ def test_what_else_a_profile_may_keep():
     choose(a, "Yes")
     p = a.badge.load()["profiles"]["Work"]
     assert p["wifi"] is None and p["app_settings"] and p["settings"]["name"] == "Alex" and a.title == "Work"
-    choose(a, "Delete")
+    choose(a, "Delete profile")
     tap(a, "CANCEL")
-    choose(a, "Delete")
+    choose(a, "Delete profile")
     choose(a, "Yes")
     assert a.badge.load()["profiles"] == {} and a.title == "Badge Profiles" and not a.stack
     whole(a.badge, ROOT)

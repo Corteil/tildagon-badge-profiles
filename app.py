@@ -284,8 +284,8 @@ class ProfilesApp(App):
     def apps(self):
         """What can be done with the apps, without a profile."""
         rows = [Row("Load or unload", lambda: self.pick_apps(None), colour=BLUE),
-                Row("Update", lambda: self.open_store(self.update_page), colour=BLUE),
-                Row("Delete", lambda: self.open_store(self.delete_page), colour=BLUE)]
+                Row("Update apps", lambda: self.open_store(self.update_page), colour=BLUE),
+                Row("Delete apps", lambda: self.open_store(self.delete_page), colour=BLUE)]
         to = self.badge.load().get("to", "card")
         rows.append(Row("Unload to", self.unload_to, "badge" if to == "badge" else "SD card" if self.badge.cards()
                         else "badge, no card", BLUE))
@@ -310,7 +310,7 @@ class ProfilesApp(App):
             Row("Overwrite", lambda: self.sure("Overwrite profile?", "With current setup",
                                                   lambda: self.save_over(name))),
             Row("Rename", lambda: self.ask("New name", name, name, lambda new: self.rename(name, new))),
-            Row("Delete", lambda: self.sure("Delete profile?", "Apps are not deleted", lambda: self.delete(name)),
+            Row("Delete profile", lambda: self.sure("Delete profile?", "Apps are not deleted", lambda: self.delete(name)),
                 colour=RED),
         ], "C: choose   F: back"
 

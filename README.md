@@ -27,10 +27,10 @@ Up and down pick a line, C chooses it, F goes back.
   - **Choose apps**: which apps it loads.
   - **Wi-Fi** and **App settings**: whether it keeps those too. See below.
   - **Overwrite**: replace it with the badge's current setup.
-  - **Rename** and **Delete**. Deleting a profile doesn't delete any apps.
+  - **Rename** and **Delete profile**. Deleting a profile doesn't delete any apps.
 - **Apps**: what you can do without a profile:
   - **Load or unload**: choose which apps are loaded.
-  - **Update** and **Delete**: for apps from the app store, over Wi-Fi. See below.
+  - **Update apps** and **Delete apps**: for apps from the app store, over Wi-Fi. See below.
   - **Unload to**: the SD card, if one is in, or always the badge.
   - **Move to SD card**: moves unloaded apps from the badge to the card, to free up space.
 - **Undo last change**: puts the badge back as it was before.
@@ -73,7 +73,7 @@ If you uninstall this app, load your apps again first, or move them back to `/ap
 
 ## Updating, deleting and reinstalling
 
-**Update** and **Delete**, under **Apps**, ask the app store about each of your apps that came from it, loaded or not.
+**Update apps** and **Delete apps**, under **Apps**, ask the app store about each of your apps that came from it, loaded or not.
 Update one or all of them, or reinstall one, even one you deleted. F stops it at any time until the new copy goes in.
 
 - **An update** is downloaded, checked and built beside the old copy, with your files in it, and then takes its place. If
