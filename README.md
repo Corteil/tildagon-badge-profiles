@@ -3,8 +3,9 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.5.0, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
-profiles, the SD card, updating, deleting and reinstalling apps, the saved list, the library, and the compiled app. On one with
+**Status: 0.6.0, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
+profiles, the SD card, updating, deleting and reinstalling apps, the saved list, the library, the compiled app, making a backup, and
+restoring one app and the settings from it (not yet everything at once, or on another badge). On one with
 the badge's ordinary firmware (v2.2.1-rc1), with 0.3.1: opening it, saving a profile and the store list. Try it first with
 apps you can afford to lose.
 
@@ -63,7 +64,7 @@ If a profile needs an app from a card that isn't in, the app says so and changes
 Leave the card in until the badge restarts. If it comes out, put it back and open the app again.
 
 At each switch with a card in, the badge's settings and the profiles are backed up to it, as
-`badge_profiles/backup-<the badge's number>.json`, without any Wi-Fi details.
+`badge_profiles/backup-<the badge's number>.json`, without any Wi-Fi details. That is without the apps: see Backup.
 
 The app store then takes the app for uninstalled. If you install it again there, Badge Profiles asks which of the
 two to keep, and puts the other in `badge_profiles/spare`, on the badge or the card.
@@ -102,6 +103,18 @@ were set aside.
 
 Not covered: apps copied to the badge by hand under another name, backgrounds and patterns, and Badge Profiles itself. Like
 the badge's own app store, the download doesn't check the server's certificate.
+
+## Backup
+
+**Backup**, there when an SD card is in, copies the apps on the badge with their files, the settings and the profiles to the card,
+in `badge_profiles/backups`. It keeps one for each badge: the old one goes when the new one is whole. It leaves out apps that are
+already on a card, and Badge Profiles itself. **Restore** puts back everything, the settings and profiles, or one app; what was
+changed since is lost, and apps that aren't in the backup stay. On a badge that was wiped, install Badge Profiles first.
+
+The Wi-Fi details, with the password, are only in it if you give a passphrase, and then encrypted (PBKDF2, AES-256 and
+HMAC-SHA256). The passphrase isn't kept anywhere, so without it they can't be read again, by you either. Someone who has the
+card can try to guess it: use several words. **The rest isn't encrypted.** An app may keep a password in its own files or
+settings, and that is on the card as it is on the badge.
 
 ## Less room on the badge
 

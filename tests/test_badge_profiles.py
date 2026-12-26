@@ -184,7 +184,8 @@ scheduler.apps = []
 module("system.scheduler", scheduler=scheduler)
 package = module("badge_profiles")
 package.__path__ = [HERE + "/.."] if sys.implementation.name != "micropython" else HERE + "/.."
-from badge_profiles import app as app_module, badge as badge_module, files, installer as installer_module, store
+from badge_profiles import app as app_module, badge as badge_module, backup as backup_module, files, installer as installer_module, \
+    secret, store
 
 clock = app_module.time = Clock()
 ROOT = os.getcwd() + "/tests_tmp"
@@ -1306,7 +1307,7 @@ def test_the_library_pages():
         from_apps(a, "Library")
         choose(a, "tool")
         choose(a, "Remove from card")
-        assert a.hint == "App stays on badge"
+        assert a.rows[1].text == "App stays on badge" and a.hint == "C: yes   F: back"
         choose(a, "Yes")
         assert a.title == "Library" and a.said == "Removed from card" and "Some_one_tool" in b.places()
         assert [r.text for r in a.rows] == ["game", "Add apps"]
@@ -1318,6 +1319,286 @@ def test_the_library_pages():
     finally:
         app_module.get = real
         online[0] = True
+
+
+# ---- the backup ----------------------------------------------------------
+
+def aes(key, mode, iv):
+    """The badge's cryptolib.aes, from the cryptography package."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    assert mode == 2 and len(key) == 32
+    c = Cipher(algorithms.AES(key), modes.CBC(iv))
+
+    class Aes:
+        encrypt = lambda self, d: (lambda e: e.update(bytes(d)) + e.finalize())(c.encryptor())
+        decrypt = lambda self, d: (lambda e: e.update(bytes(d)) + e.finalize())(c.decryptor())
+    return Aes()
+
+
+if sys.implementation.name != "micropython":
+    module("cryptolib", aes=aes)
+WORDS = "correct horse 1"
+
+
+def value(steps):
+    """What a generator returns, once it has done it all."""
+    while True:
+        try:
+            next(steps)
+        except StopIteration as e:
+            return e.value
+
+
+def quick(do):
+    """A test with a passphrase that isn't stretched as much, to be quick."""
+    real, secret.ROUNDS = secret.ROUNDS, 200
+    try:
+        do()
+    finally:
+        secret.ROUNDS = real
+
+
+def test_the_passphrase():
+    if sys.implementation.name == "micropython":
+        return print("(not on MicroPython)")
+    import hashlib
+    import hmac
+    for key in (b"", b"k" * 64, b"k" * 65):
+        assert secret.hmac(key, b"data") == hmac.new(key, b"data", "sha256").digest()
+    for words in (WORDS, "h\u00e9llo w\u00f6rld", "x" * 80):
+        assert value(secret.stretch(words, b"salt" * 4, 321)) == hashlib.pbkdf2_hmac("sha256", words.encode(), b"salt" * 4, 321)
+
+    # fast.py is for the badge; what uses it is tried here with a stand-in, right and wrong
+    class Rounds:
+        off = 0
+
+        def __init__(self, a, b, u):
+            self.a, self.b, self.u, self.out = a, b, u, int.from_bytes(u, "big")
+
+        def go(self, times):
+            for _ in range(times):
+                self.u = secret.sha(self.b + secret.sha(self.a + self.u))
+                self.u = bytes([self.u[0] ^ self.off]) + self.u[1:]
+                self.out ^= int.from_bytes(self.u, "big")
+
+        last = lambda self: self.u
+        digest = lambda self: self.out.to_bytes(32, "big")
+
+    module("badge_profiles.fast", Rounds=Rounds)
+    try:
+        for Rounds.off in (0, 1):
+            for n in (1, 2, 100, 101, 350):
+                assert value(secret.stretch(WORDS, b"salt", n)) == hashlib.pbkdf2_hmac("sha256", WORDS.encode(), b"salt", n), n
+    finally:
+        del sys.modules["badge_profiles.fast"], package.fast
+
+    def do():
+        for what in ({}, {"a": "x" * 9}, {"wifi_password": "p\u00e4ss" * 30}):
+            box = value(secret.lock(WORDS, what))
+            assert value(secret.unlock(WORDS, box)) == what and "pass" not in json.dumps(box)
+            assert value(secret.lock(WORDS, what))["data"] != box["data"]  # never the same twice
+            fails(secret.unlock(WORDS + "x", box), "Wrong passphrase")
+            for k in ("salt", "iv", "data"):
+                bad = dict(box)
+                bad[k] = ("0" if bad[k][0] != "0" else "1") + bad[k][1:]
+                fails(secret.unlock(WORDS, bad), "Wrong passphrase")
+            for k, v in (("data", "zz"), ("data", ""), ("data", None), ("rounds", 10 ** 9), ("rounds", "1"), ("iv", "00")):
+                bad = dict(box)
+                bad[k] = v
+                fails(secret.unlock(WORDS, bad), "damaged")
+        fails(secret.lock("short", {}), "8 letters")
+    quick(do)
+
+
+def has_text(path, text):
+    for p in files.walk(path):
+        if p[-1] != "/":
+            with open(path + "/" + p, "rb") as f:
+                if text.encode() in f.read():
+                    return True
+    return False
+
+
+def test_a_backup():
+    if sys.implementation.name == "micropython":
+        return print("(not on MicroPython)")
+    quick(a_backup)
+
+
+def a_backup():
+    b = fresh()
+    card = insert()
+    at = card + "/badge_profiles/backups"
+    i = installer_module.Installer(b, shop)
+    k = backup_module.Backup(i)
+    os.mkdir(ROOT + "/apps/serial_link/empty")
+    flip(b)
+    data = b.load()
+    data["profiles"]["home"] = b.capture(True, True)
+    b.save(data)
+    files.make(ROOT + "/apps_off")
+    os.rename(ROOT + "/apps/tildagon_text", ROOT + "/apps_off/tildagon_text")
+    was, off = tree(ROOT + "/apps"), tree(ROOT + "/apps_off")
+    settings = files.read(ROOT + "/settings.json")
+    assert k.has_wifi() and k.there() == {}
+    through(k.make(WORDS))
+    assert k.there() == {"0102": "0102-1"} and tree(ROOT + "/apps") == was
+    assert not has_text(card, "secret") and not has_text(card, "wifi_ssid") and has_text(card, "Sam")
+    # Another takes its place, but one that is stopped does not
+    through(k.make(WORDS))
+    assert os.listdir(at) == ["0102-2"]
+    n = 0
+    while True:
+        steps = k.make(None)
+        if [1 for _ in range(n) if next(steps, "end") == "end"]:
+            break
+        steps.close()
+        there = k.there()["0102"]
+        assert k.read(there)["apps"].keys() == {"ace_commander", "serial_link", "tildagon_text"}
+        n += 7
+    assert n > 30 and k.read(k.there()["0102"])["wifi"] is None
+    through(k.make(WORDS))
+    assert len(os.listdir(at)) == 1
+
+    # A badge that has lost everything but this app
+    folder = k.there()["0102"]
+    for p in ("/apps/ace_commander", "/apps/serial_link", "/apps_off", "/badge_profiles"):
+        files.remove(ROOT + p)
+    put(ROOT + "/settings.json", '{"name": "New", "new_app": 1}')
+    b.settings.load()
+    got = k.read(folder)
+    fails(k.open_wifi(got, "the wrong words"), "Wrong passphrase")
+    wifi = value(k.open_wifi(got, WORDS))
+    for a in got["apps"]:
+        assert value(k.put_app(folder, got, a))
+        assert not value(k.put_app(folder, got, a))  # no need the second time
+    assert tree(ROOT + "/apps") == was and tree(ROOT + "/apps_off") == off
+    assert files.exists(ROOT + "/apps/serial_link/empty")
+    assert value(k.put_settings(got, wifi))
+    now = files.read(ROOT + "/settings.json")
+    assert now.pop("new_app") == 1 and now == settings, now
+    assert b.load()["profiles"]["home"]["wifi"]["wifi_password"] == "secret"
+    # Without the passphrase: the Wi-Fi of the badge stays, and a profile has none
+    put(ROOT + "/settings.json", '{"name": "New", "wifi_ssid": "other", "wifi_password": "else"}')
+    b.settings.load()
+    through(k.put_settings(k.read(folder), None))
+    now = files.read(ROOT + "/settings.json")
+    assert (now["name"], now["wifi_ssid"], now["wifi_password"]) == ("Sam", "other", "else")
+    assert b.load()["profiles"]["home"]["wifi"] is None
+    # One app, that has changed since; stopped at any step it is the one or the other
+    app = ROOT + "/apps/serial_link"
+    n = 0
+    while True:
+        put(app + "/files/mine.txt", "newer")
+        put(app + "/more.txt", "more")
+        steps = k.put_app(folder, k.read(folder), "serial_link")
+        if [1 for _ in range(n) if next(steps, "end") == "end"]:
+            break
+        steps.close()
+        if i.cut_short():
+            through(i.finish())
+        assert get(app + "/files/mine.txt") in ("newer", "mine, serial_link")
+        n += 1
+    assert n > 5 and not files.exists(app + "/more.txt") and not i.cut_short()
+    # Damaged: what is on the badge stays
+    put(app + "/files/mine.txt", "newer")
+    put(at + "/" + folder + "/apps/serial_link/app.py", "# serial_lynk")
+    fails(k.put_app(folder, k.read(folder), "serial_link"), "damaged")
+    assert get(app + "/files/mine.txt") == "newer" and get(app + "/app.py") == "# serial_link"
+    os.remove(at + "/" + folder + "/apps/serial_link/app.py")
+    fails(k.put_app(folder, k.read(folder), "serial_link"), "damaged")
+    good = files.read(at + "/" + folder + "/list.json")
+    for change in (lambda g: g.pop("apps"), lambda g: g["apps"].update({"../x": g["apps"]["serial_link"]}),
+                   lambda g: g["apps"]["serial_link"]["files"].update({"../../x.py": [1, 1]}),
+                   lambda g: g["apps"]["serial_link"].update({"place": "../"}), lambda g: g.update({"settings": 1})):
+        bad = json.loads(json.dumps(good))
+        change(bad)
+        files.write(at + "/" + folder + "/list.json", bad)
+        try:
+            k.read(folder)
+            assert False, bad
+        except ValueError as e:
+            assert "damaged" in str(e), e
+    # No room on the card
+    files.write(at + "/" + folder + "/list.json", good)
+    real, installer_module.disk = installer_module.disk, lambda path: (4096, 4096)
+    try:
+        fails(k.make(None), "Card needs")
+    finally:
+        installer_module.disk = real
+    assert k.there() == {"0102": folder}
+    del card_in[:]
+    assert k.there() == {}
+
+
+def test_the_backup_pages():
+    if sys.implementation.name == "micropython":
+        return print("(not on MicroPython)")
+    quick(backup_pages)
+
+
+def backup_pages():
+    b = fresh()
+    a = opened(b)
+    assert "Backup" not in [r.text for r in a.rows]  # no card
+    card = insert()
+    del resets[:]
+    a = opened(b)
+
+    def until_done():
+        for _ in range(900):
+            wait(a, 50)
+            drawn(a)
+            if not a.work:
+                return
+        assert False
+
+    choose(a, "Backup")
+    assert [r.text for r in a.rows] == ["Start back up"]
+    choose(a, "Start back up")
+    drawn(a)
+    choose(a, "Encrypt it")
+    typed(a, "short")
+    assert a.error == "Use 8 letters or more" and not a.work, a.error
+    drawn(a)
+    choose(a, "Encrypt it")
+    typed(a, WORDS)
+    until_done()
+    assert a.said == "Backed up to SD card" and not resets and not has_text(card, "secret"), a.error
+    was = tree(ROOT + "/apps")
+    put(ROOT + "/apps/serial_link/files/mine.txt", "newer")
+    os.rename(card + "/badge_profiles/backups/0102-1", card + "/badge_profiles/backups/abcdef99-3")
+    choose(a, "Backup")
+    assert [r.text for r in a.rows] == ["Start back up", "Restore badge abcdef"]
+    choose(a, "Restore badge abcdef")
+    drawn(a)
+    assert [r.text for r in a.rows][:3] == ["Everything", "Settings, profiles", "ace commander"]
+    choose(a, "serial link")
+    drawn(a)
+    choose(a, "Yes")
+    until_done()
+    assert tree(ROOT + "/apps") == was and len(resets) == 1, a.error
+    a = opened(b)
+    assert a.said == "Restored"
+    b.settings.set("wifi_password", "changed")
+    b.settings.set("name", "Someone")
+    b.settings.save()
+    files.remove(ROOT + "/apps/tildagon_text")
+    choose(a, "Backup")
+    choose(a, "Restore badge abcdef")
+    choose(a, "Everything")
+    choose(a, "Yes")
+    drawn(a)
+    choose(a, "Type passphrase")
+    typed(a, "not the words")
+    until_done()
+    assert a.error == "Wrong passphrase" and len(resets) == 1 and "tildagon_text" not in b.places()
+    choose(a, "Type passphrase")
+    typed(a, WORDS)
+    until_done()
+    now = files.read(ROOT + "/settings.json")
+    assert (now["name"], now["wifi_password"]) == ("Sam", "secret") and len(resets) == 2, (a.error, now)
+    assert tree(ROOT + "/apps") == was
 
 
 # ---- cutting the power ---------------------------------------------------
@@ -1681,6 +1962,12 @@ def drawn(a):
     ctx = Ctx()
     a.draw(ctx)
     if not a.dialog and not a.work and a.title != "Update interrupted":  # which has a folder's name there
+        ctx.font_size = 20
+        if a.title.endswith("?"):  # the app's own words, but for "Delete <app>?"
+            assert a.fit(ctx, a.title, 150) == a.title or a.title.startswith("Delete "), "cut off: " + a.title
+        if a.hint.startswith("C: yes"):
+            ctx.font_size = 16
+            assert a.fit(ctx, a.rows[1].text, 178) == a.rows[1].text, "cut off: " + a.rows[1].text
         ctx.font_size = 13
         assert a.fit(ctx, a.hint, 130) == a.hint, "cut off: " + a.hint
         ctx.font_size = 14
@@ -1835,7 +2122,7 @@ def test_what_else_a_profile_may_keep():
     choose(a, "Wi-Fi")
     a.badge.settings.set("name", "Alex")
     choose(a, "Overwrite")
-    assert a.title == "Overwrite profile?"
+    assert a.title == "Overwrite it?"
     choose(a, "Yes")
     p = a.badge.load()["profiles"]["Work"]
     assert p["wifi"] is None and p["app_settings"] and p["settings"]["name"] == "Alex" and a.title == "Work"
@@ -1981,6 +2268,59 @@ def test_a_held_c_and_f():
         a._down(Event(TYPES["CANCEL"]))
         wait(a, 300)
     assert not a.gone and a.title == "Apps"  # one page back, not two
+
+
+def test_a_button_that_was_never_let_go():
+    """The badge can miss that, and then repeats the button for ever."""
+    b = fresh()
+    insert()
+    for stuck, other in (("C", "F"), ("JOYFIRE", "C")):
+        a = opened(b)
+        choose(a, "Backup")
+        wait(a, 1000)
+        a.go(lambda: ("Page", [app_module.Row("Go", lambda: a.go(lambda: ("Next", [], "")))], ""))
+        a.paused = clock.now  # as after typing, or something slow
+        held = Event(Button(stuck, "Board", TYPES["CONFIRM"]))
+
+        def repeat(n):
+            for _ in range(n):
+                wait(a, 250)
+                a._down(held)
+
+        a._down(held)
+        repeat(9)
+        assert a.title == "Page"  # it isn't pressed again and again
+        e = Event(Button(other, "Board", TYPES["CANCEL" if other == "F" else "CONFIRM"]))
+        a._down(e)
+        a._up(e)
+        assert a.title == ("Backup" if other == "F" else "Next"), a.title
+        repeat(9)
+        a._up(held)  # pressed again and let go, which works
+        assert not a.down
+
+
+def test_c_and_f_on_a_keyboard():
+    a = opened(fresh())
+    insert()
+    a = opened(a.badge)
+    while a.rows[a.picked].text != "Backup":
+        keys(a, "DOWN")
+    keys(a, "C")
+    assert a.title == "Backup"
+    keys(a, "F")
+    assert a.title == "Badge Profiles" and not a.gone
+    # The key that opens the typing isn't typed, however long it is held; after that it is a letter
+    while a.rows[a.picked].text != "New profile":
+        keys(a, "DOWN")
+    c = Event(Button("C", "Keyboard"))
+    a._down(c)
+    for _ in range(9):
+        wait(a, 300)
+        a._down(c)
+    assert isinstance(a.dialog, app_module.Typing) and a.dialog.text == ""
+    a._up(c)
+    keys(a, "C", "C", "F")
+    assert a.dialog.text == "ccf"
 
 
 class KeyboardApp:

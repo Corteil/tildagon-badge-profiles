@@ -12,8 +12,10 @@ from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 from system.eventbus import eventbus
 from system.scheduler import scheduler
 
+from .backup import Backup
 from .badge import Badge, Twice, on_card
 from .installer import Installer
+from .secret import SHORTEST
 from .store import INDEX, fetch, index, newer
 
 PAUSE, GAP = 500, 600  # ms: as the app opens, C and F are ignored until they have been up for PAUSE
@@ -122,7 +124,7 @@ class ProfilesApp(App):
         self.restart = self.shown = False
         self.done = self.total = 0  # bytes to copy
         self.keys = False      # whether a key of a keyboard has been pressed
-        self.down = {}         # C and F while down: when the badge last sent it. It repeats a held button
+        self.down = {}         # buttons that are down: when the badge last sent it. It repeats a held one
         self.updated = self.paused = time.ticks_add(time.ticks_ms(), -2 * GAP)
         eventbus.on(ButtonDownEvent, self._down, self)
         eventbus.on(ButtonUpEvent, self._up, self)
@@ -147,35 +149,43 @@ class ProfilesApp(App):
             self.updated = time.ticks_ms()  # it may have been slow
         return True
 
-    def _repeated(self, name):
+    def _repeated(self, key):
+        """Whether a button is still down from before. Each has its own time: the badge can miss that one
+        was let go, and then repeats it for ever, which mustn't stop the others."""
         now = time.ticks_ms()
-        if time.ticks_diff(now, self.updated) > GAP or time.ticks_diff(now, self.paused) < PAUSE:
+        if time.ticks_diff(now, self.updated) > GAP:
             self.paused = now
+        last, wait = self.down.get(key, (None, 0))
+        if last is not None and time.ticks_diff(now, last) < wait:
+            self.down[key] = now, wait
             return True
-        last = self.down.get(name)
-        self.down[name] = now
-        return last is not None and time.ticks_diff(now, last) < HELD
+        early = time.ticks_diff(now, self.paused) < PAUSE
+        self.down[key] = now, PAUSE if early else HELD
+        return early
 
     def _up(self, event):
-        for name in ("CANCEL", "CONFIRM"):
-            if BUTTON_TYPES[name] in event.button:
-                self.down.pop(name, None)
+        self.down.pop(event.button.name, None)
 
     def _down(self, event):
-        if event.button.find_parent_in_group("Keyboard") is not None:
-            self.keys = True
+        key = event.button.name
         for name in ("CANCEL", "CONFIRM", "UP", "DOWN"):
             if BUTTON_TYPES[name] in event.button:
                 break
         else:
             name = None
+        if event.button.find_parent_in_group("Keyboard") is not None:
+            self.keys = True
+            if not self.dialog and not name:
+                name = {"C": "CONFIRM", "F": "CANCEL"}.get(key)  # as the screen says
         if self.dialog:
-            if isinstance(self.dialog, Typing) and not (name in ("CANCEL", "CONFIRM") and self._repeated(name)):
+            # Not the button or key that opened it, while that is held
+            if isinstance(self.dialog, Typing) and not (
+                    (name in ("CANCEL", "CONFIRM") or key in self.down) and self._repeated(key)):
                 self.dialog.key(event.button)
             return
         if not name:
             return
-        if self.work and name == "CANCEL" and not self.switching and self.installer.sure and not self._repeated(name):
+        if self.work and name == "CANCEL" and not self.switching and self.installer.sure and not self._repeated(key):
             self.work.close()
             self.work = None
             self.stopped("Stopped")
@@ -185,7 +195,7 @@ class ProfilesApp(App):
         if name in ("UP", "DOWN"):
             if self.rows:
                 self.picked = (self.picked + (1 if name == "DOWN" else -1)) % len(self.rows)
-        elif self._repeated(name):
+        elif self._repeated(key):
             return
         elif name == "CANCEL":
             self.error = self.said = ""
@@ -277,6 +287,8 @@ class ProfilesApp(App):
                             GREEN if right == "in use" else AMBER if right else WHITE))
         rows.append(Row("New profile", self.save_new, colour=BLUE))
         rows.append(Row("Apps", lambda: self.go(self.apps), colour=BLUE))
+        if self.badge.cards():
+            rows.append(Row("Backup", lambda: self.go(self.backup_page), colour=BLUE))
         if data["before"]:
             rows.append(Row("Undo last change", self.put_back, colour=BLUE))
         return "Badge Profiles", rows, "C: choose   F: leave"
@@ -309,7 +321,7 @@ class ProfilesApp(App):
             Row("Choose apps", lambda: self.pick_apps(name), str(len(p["apps"]))),
             Row("Wi-Fi", lambda: self.toggle(name, "wifi"), on("wifi")),
             Row("App settings", lambda: self.toggle(name, "app_settings"), on("app_settings")),
-            Row("Overwrite", lambda: self.sure("Overwrite profile?", "With current setup",
+            Row("Overwrite", lambda: self.sure("Overwrite it?", "With current setup",
                                                   lambda: self.save_over(name))),
             Row("Rename", lambda: self.ask("New name", name, name, lambda new: self.rename(name, new))),
             Row("Delete profile", lambda: self.sure("Delete profile?", "Apps are not deleted", lambda: self.delete(name)),
@@ -317,7 +329,7 @@ class ProfilesApp(App):
         ], "C: choose   F: back"
 
     def sure(self, title, words, yes):
-        self.go(lambda: (title, [Row("Yes", yes, colour=RED)], words))
+        self.go(lambda: (title, [Row("Yes", yes, colour=RED), Row(words, None, colour=GREY)], "C: yes   F: back"))
 
     def save_new(self):
         data = self.badge.load()
@@ -505,7 +517,7 @@ class ProfilesApp(App):
         rows = [Row(text, lambda: self.install([folder]), item["version"], colour)]
         if i.kept(folder):
             rows.append(Row("Restores your files", None, "", GREY))
-        rows.append(Row("Remove from card", lambda: self.sure("Remove from card?", "App stays on badge" if not gone
+        rows.append(Row("Remove from card", lambda: self.sure("Remove it?", "App stays on badge" if not gone
                         else "Not on the badge", lambda: self.take_out(folder)), colour=RED))
         return item["name"], rows, "F: back" if gone else "Installed: " + there
 
@@ -601,6 +613,72 @@ class ProfilesApp(App):
         data["note"] = text
         self.badge.save(data)
 
+    # ---- a backup of everything ------------------------------------------
+
+    def backup_page(self):
+        rows = [Row("Start back up", self.back_up, colour=GREEN)]
+        there = Backup(self.installer).there()
+        for number in sorted(there, key=lambda n: (n != self.badge.number, n)):
+            rows.append(Row("Restore" if number == self.badge.number else "Restore badge " + number[:6],
+                            lambda f=there[number]: self.open_backup(f), colour=BLUE))
+        return "Backup", rows, "C: choose   F: back"
+
+    def back_up(self):
+        def start(words):
+            if words is not None and len(words) < SHORTEST:
+                raise ValueError("Use %d letters or more" % SHORTEST)
+
+            def steps():
+                yield from Backup(self.installer).make(words)
+                self.note("Backed up to SD card")
+
+            self.start_work(steps(), self.home)
+
+        if not Backup(self.installer).has_wifi():
+            return start(None)
+        self.go(lambda: ("Wi-Fi password", [
+            Row("Encrypt it", lambda: self.ask("Passphrase", "", "", start), colour=GREEN),
+            Row("Leave it out", lambda: start(None), colour=BLUE)], "C: choose   F: back"))
+
+    def open_backup(self, folder):
+        backup = Backup(self.installer)
+        got = backup.read(folder)
+        names = sorted((app["name"].lower(), a) for a, app in got["apps"].items())
+
+        def page():
+            rows = [Row("Everything", lambda: sure("Restore all?", [a for _, a in names], True), str(len(names)), GREEN),
+                    Row("Settings, profiles", lambda: sure("Settings back?", [], True), colour=BLUE)]
+            return "Restore", rows + [Row(got["apps"][a]["name"], lambda a=a: sure("Restore app?", [a], False),
+                                          got["apps"][a]["version"]) for _, a in names], "C: choose   F: back"
+
+        def sure(title, apps, settings):
+            self.sure(title, "Newer files are lost", lambda: password(apps, settings))
+
+        def password(apps, settings):
+            if not settings or not got["wifi"]:
+                return start(apps, settings, None)
+            self.go(lambda: ("Wi-Fi password", [
+                Row("Type passphrase", lambda: self.ask("Passphrase", "", "", lambda w: start(apps, settings, w)), colour=GREEN),
+                Row("Leave Wi-Fi as it is", lambda: start(apps, settings, None), colour=BLUE)], "C: choose   F: back"))
+
+        def start(apps, settings, words):
+            def steps():
+                wifi = None
+                if words is not None:
+                    wifi = yield from backup.open_wifi(got, words)
+                for a in apps:
+                    self.installer.about, self.done = got["apps"][a]["name"], 0
+                    if (yield from backup.put_app(folder, got, a)) and self.badge.places()[a][0] == "apps":
+                        self.restart = True
+                self.installer.about = ""
+                if settings and (yield from backup.put_settings(got, wifi)):
+                    self.restart = True
+                self.note("Restored")
+
+            self.start_work(steps(), self.home)
+
+        self.go(page)
+
     def half_put(self):
         """The power went as a new copy took its place."""
         i = self.installer
@@ -691,7 +769,7 @@ class ProfilesApp(App):
         self.switching = then is None
         self.work, self.then, self.restart = steps, then, restart
         self.done, self.total, self.shown, self.about = 0, total, False, ""
-        self.installer.doing = "Starting"
+        self.installer.doing, self.installer.about = "Starting", ""
 
     def stopped(self, why):
         """It didn't get to the end. Some apps may have been updated before that."""
@@ -740,7 +818,7 @@ class ProfilesApp(App):
         elif self.work:
             self.words(ctx, "Applying..." if self.switching else self.installer.doing, -20, 24 if self.switching else 20, WHITE)
             if not self.switching:
-                self.words(ctx, self.about, -50, 16, BLUE, 180)
+                self.words(ctx, self.about or self.installer.about, -50, 16, BLUE, 180)
                 if self.done:
                     self.words(ctx, "%d KB" % (self.done // 1024), 8, 16, BLUE)
                 if self.installer.sure:

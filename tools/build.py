@@ -13,7 +13,7 @@ import subprocess
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(HERE, "build", "badge_profiles")
-CODE = ("app", "badge", "files", "installer", "store")
+CODE = ("app", "backup", "badge", "fast", "files", "installer", "secret", "store")
 AS_IS = ("__init__.py", "metadata.json", "tildagon.toml", "LICENSE")
 
 
