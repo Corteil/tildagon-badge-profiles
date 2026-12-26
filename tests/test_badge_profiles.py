@@ -1198,6 +1198,46 @@ def test_the_library():
         assert i.library() == {}, bad
 
 
+def test_the_store_does_not_answer():
+    """One request that times out is tried again; two are enough."""
+    url = "https://store/slow"
+    shelf[url] = b"x" * 9000
+    asked = []
+
+    class Breaks(Download):
+        def read(self, n):
+            raise OSError(116)
+
+    def get(way):
+        def one(u):
+            asked.append(u)
+            if way[len(asked) - 1] == "wait":
+                raise OSError(116)
+            if way[len(asked) - 1] == "half":
+                shelf["open"] += 1
+                return Breaks(shelf[u])
+            return shop(u)
+        return one
+
+    def all_of(steps):
+        while True:
+            try:
+                next(steps)
+            except StopIteration as e:
+                return e.value
+
+    for way in (("ok",), ("wait", "ok"), ("half", "ok")):
+        del asked[:]
+        assert all_of(store.fetch(get(way), url)) == shelf[url] and len(asked) == len(way)
+    for way in (("wait", "wait"), ("half", "half"), ("wait", "half")):
+        del asked[:]
+        fails(store.fetch(get(way), url), "Store not answering")
+        assert len(asked) == 2
+    del asked[:]
+    fails(store.fetch(shop, "https://store/none"), "404")  # an answer, if not a good one
+    assert not shelf["open"]
+
+
 def test_the_library_pages():
     b, i, _ = shop_with()
     a = opened(b)
