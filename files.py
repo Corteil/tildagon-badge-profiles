@@ -123,7 +123,7 @@ def copy_file(x, y):
             g.write(got)
             yield len(got)
     if not same_file(x, y):
-        raise OSError("%s was not copied well" % x.rsplit("/", 1)[-1])
+        raise OSError("%s: copy failed" % x.rsplit("/", 1)[-1])
     yield 0
 
 

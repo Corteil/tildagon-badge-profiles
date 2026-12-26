@@ -45,7 +45,7 @@ def get(url):
         url = r.headers.get("Location")
         if not 300 < r.status_code < 400 or not url:
             break
-    raise ValueError("The store said %d" % r.status_code)
+    raise ValueError("Store error %d" % r.status_code)
 
 
 class Row:
@@ -272,24 +272,24 @@ class ProfilesApp(App):
         for name in sorted(data["profiles"]):
             right = ""
             if name == data["current"]:
-                right = "on" if sorted(data["profiles"][name]["apps"]) == loaded else "changed"
+                right = "in use" if sorted(data["profiles"][name]["apps"]) == loaded else "changed"
             rows.append(Row(name, lambda n=name: self.go(lambda: self.profile(n)), right,
-                            GREEN if right == "on" else AMBER if right else WHITE))
+                            GREEN if right == "in use" else AMBER if right else WHITE))
         rows.append(Row("New profile", self.save_new, colour=BLUE))
         rows.append(Row("Apps", lambda: self.go(self.apps), colour=BLUE))
         if data["before"]:
-            rows.append(Row("Put it back", self.put_back, colour=BLUE))
+            rows.append(Row("Undo last change", self.put_back, colour=BLUE))
         return "Badge Profiles", rows, "C: choose   F: leave"
 
     def apps(self):
         """What can be done with the apps, without a profile."""
-        rows = [Row("Load, unload", lambda: self.pick_apps(None), colour=BLUE),
-                Row("Update, delete", self.open_store, colour=BLUE)]
+        rows = [Row("Load or unload", lambda: self.pick_apps(None), colour=BLUE),
+                Row("Update or delete", self.open_store, colour=BLUE)]
         to = self.badge.load().get("to", "card")
         rows.append(Row("Unload to", self.unload_to, "badge" if to == "badge" else "SD card" if self.badge.cards()
                         else "badge, no card", BLUE))
         if self.badge.cards() and "off" in [p for places in self.badge.places().values() for p in places]:
-            rows.append(Row("Unloaded to card", lambda: self.review(self.badge.plan_to_card()), colour=BLUE))
+            rows.append(Row("Move to SD card", lambda: self.review(self.badge.plan_to_card()), colour=BLUE))
         return "Apps", rows, "C: choose   F: back"
 
     def unload_to(self):
@@ -302,14 +302,14 @@ class ProfilesApp(App):
         p = self.badge.load()["profiles"][name]
         on = lambda part: "off" if p.get(part) is None else "on"
         return name, [
-            Row("Switch to it", lambda: self.switch_to(name), colour=GREEN),
-            Row("Its apps", lambda: self.pick_apps(name), str(len(p["apps"]))),
+            Row("Use this profile", lambda: self.switch_to(name), colour=GREEN),
+            Row("Choose apps", lambda: self.pick_apps(name), str(len(p["apps"]))),
             Row("Wi-Fi", lambda: self.toggle(name, "wifi"), on("wifi")),
-            Row("Apps' settings", lambda: self.toggle(name, "app_settings"), on("app_settings")),
-            Row("Save over it", lambda: self.sure("Save over it?", "with the badge as it is now",
+            Row("App settings", lambda: self.toggle(name, "app_settings"), on("app_settings")),
+            Row("Overwrite", lambda: self.sure("Overwrite profile?", "With current setup",
                                                   lambda: self.save_over(name))),
             Row("Rename", lambda: self.ask("New name", name, name, lambda new: self.rename(name, new))),
-            Row("Delete", lambda: self.sure("Delete it?", "No app is deleted", lambda: self.delete(name)),
+            Row("Delete", lambda: self.sure("Delete profile?", "Apps are not deleted", lambda: self.delete(name)),
                 colour=RED),
         ], "C: choose   F: back"
 
@@ -326,7 +326,7 @@ class ProfilesApp(App):
     def save_as(self, name):
         data = self.badge.load()
         if name in data["profiles"]:
-            raise ValueError("That name is taken")
+            raise ValueError("Name already in use")
         data["profiles"][name] = self.badge.capture()
         data["current"] = name
         self.badge.save(data)
@@ -347,7 +347,7 @@ class ProfilesApp(App):
         if new == name:
             return
         if new in data["profiles"]:
-            raise ValueError("That name is taken")
+            raise ValueError("Name already in use")
         data["profiles"][new] = data["profiles"].pop(name)
         for d in (data, data["before"]):
             for k in ("current", "name"):
@@ -375,14 +375,14 @@ class ProfilesApp(App):
         p[part] = self.badge.pick(self.badge.all_settings(), part) if p.get(part) is None else None
         self.badge.save(data)
         self.refresh()
-        self.said = "Keeps what is set now" if p[part] is not None else ""
+        self.said = "Current settings saved" if p[part] is not None else ""
 
     def pick_apps(self, name):
         """The apps with a tick: a profile's, or (None) those on the badge now."""
         b = self.badge
         places, data = b.places(), b.load()
         ticked = set(data["profiles"][name]["apps"] if name else b.loaded())
-        every = [(b.info(a)[0], a, "" if a in places else "card out" if b.is_away(a, data) else "gone")
+        every = [(b.info(a)[0], a, "" if a in places else "card out" if b.is_away(a, data) else "missing")
                  for a in set(places) | ticked]
         every.sort(key=lambda a: (a[0].lower(), a[1]))
 
@@ -394,10 +394,10 @@ class ProfilesApp(App):
             self.refresh()
 
         def page():
-            rows = [Row(label, lambda a=a: tick(a), missing if missing and a in ticked else "yes" if a in ticked else "no",
+            rows = [Row(label, lambda a=a: tick(a), missing if missing and a in ticked else "on" if a in ticked else "off",
                         AMBER if missing else GREEN if a in ticked else GREY) for label, a, missing in every]
-            rows.append(Row("Save" if name else "Do it", done, colour=BLUE))
-            return "%d of %d apps" % (len(ticked), len(every)), rows, "C: yes or no   F: leave it"
+            rows.append(Row("Save" if name else "Continue", done, colour=BLUE))
+            return "%d of %d apps" % (len(ticked), len(every)), rows, "C: on/off   F: back"
 
         def done():
             if name is None:
@@ -406,7 +406,7 @@ class ProfilesApp(App):
             data["profiles"][name]["apps"] = sorted(ticked)
             b.save(data)
             self.back()
-            self.said = "Saved. Switch to use it" if name == data["current"] else "Saved"
+            self.said = "Saved, not applied yet" if name == data["current"] else "Saved"
 
         self.go(page)
 
@@ -424,7 +424,7 @@ class ProfilesApp(App):
                     if time.ticks_diff(time.ticks_ms(), start) > WIFI_WAIT:
                         raise ValueError("No Wi-Fi")
                     yield None
-            i.doing = "Asking the store"
+            i.doing = "Checking the store"
             yield None  # so that the screen says so
             data = yield from fetch(get, INDEX)
             self.store = index(data, i.wanted())
@@ -443,22 +443,22 @@ class ProfilesApp(App):
         for _, _, a in every:
             rows.append(Row(self.store[a]["name"], lambda a=a: self.go(lambda: self.store_app(a)), *shown[states[a]]))
         if not rows:
-            return "No apps here", [], "None is from the store"
+            return "No store apps", [], "Nothing to update"
         return "%d to update" % len(old) if old else "All up to date", rows, "C: choose   F: back"
 
     def store_app(self, folder):
         i, item = self.installer, self.store[folder]
         state, there = i.state(folder, item), self.badge.info(folder)[1]
         if state == "gone":
-            rows = [Row("Install it", lambda: self.install([folder]), item["version"], GREEN)]
+            rows = [Row("Install", lambda: self.install([folder]), item["version"], GREEN)]
         else:
-            rows = [Row("Update to" if state == "update" else "Install again", lambda: self.install([folder]),
+            rows = [Row("Update to" if state == "update" else "Reinstall", lambda: self.install([folder]),
                         item["version"], GREEN if state == "update" else BLUE),
-                    Row("Delete", lambda: self.sure("Delete it?", "Your files are kept", lambda: self.uninstall(folder)),
+                    Row("Delete", lambda: self.sure("Delete app?", "Your files are kept", lambda: self.uninstall(folder)),
                         colour=RED)]
         if i.kept(folder):
-            rows.append(Row("Your files are kept", None, "go back in", GREY))
-        return item["name"], rows, "Here: " + there if state != "gone" else "F: back"
+            rows.append(Row("Restores your files", None, "", GREY))
+        return item["name"], rows, "Installed: " + there if state != "gone" else "F: back"
 
     def install(self, folders):
         i, b = self.installer, self.badge
@@ -473,13 +473,13 @@ class ProfilesApp(App):
                 yield None
                 yield from i.update(a, self.store[a], a in lost)
                 self.restart = self.restart or loaded
-            self.note("%d file%s put aside" % (i.aside, "" if i.aside == 1 else "s") if i.aside else "Installed")
+            self.note("%d file%s set aside" % (i.aside, "" if i.aside == 1 else "s") if i.aside else "Installed")
 
         def go():
             self.start_work(steps(), self.home)
 
         if lost:
-            return self.go(lambda: ("Its card isn't in", [Row("Install anyway", go, colour=AMBER)],
+            return self.go(lambda: ("Card not inserted", [Row("Install anyway", go, colour=AMBER)],
                                     "Your files are on it"))
         go()
 
@@ -515,10 +515,10 @@ class ProfilesApp(App):
             i.without_card()
             self.home()
 
-        rows = [Row("Finish it", finish, colour=GREEN)]
+        rows = [Row("Finish", finish, colour=GREEN)]
         if on_card(job["place"]) and job["place"] not in self.badge.cards_in():
-            rows = [Row("Put the card in", None, colour=AMBER), Row("Keep it on the badge", without, colour=BLUE)]
-        return "Update cut short", rows, job["folder"]
+            rows = [Row("Insert the SD card", None, colour=AMBER), Row("Keep on the badge", without, colour=BLUE)]
+        return "Update interrupted", rows, job["folder"]
 
     # ---- switching -------------------------------------------------------
 
@@ -535,14 +535,14 @@ class ProfilesApp(App):
         b, name = self.badge, plan["name"]
         if plan["away"]:
             rows = [Row(b.info(a)[0], None, "card out", AMBER) for a in plan["away"]]
-            return self.go(lambda: ("Put its card in", rows, "F: back"))
+            return self.go(lambda: ("Insert SD card", rows, "F: back"))
         if not (plan["moves"] or plan["values"]):
             data = b.load()
             if data["current"] != name:
                 data["current"] = name
                 b.save(data)
                 self.refresh()
-            self.said = "Nothing to load or unload" if not plan["missing"] else "%d gone, no other change" % len(
+            self.said = "No changes needed" if not plan["missing"] else "%d missing, no changes" % len(
                 plan["missing"])
             return
 
@@ -550,13 +550,13 @@ class ProfilesApp(App):
             b.begin(plan)
             self.set_to_work(plan["bytes"])
 
-        rows = [Row("Do it and restart" if self.touches(plan) else "Do it", yes, colour=GREEN)]
-        rows += [Row(b.info(a)[0], None, "gone", RED) for a in plan["missing"]]
+        rows = [Row("Apply and restart" if self.touches(plan) else "Apply", yes, colour=GREEN)]
+        rows += [Row(b.info(a)[0], None, "missing", RED) for a in plan["missing"]]
         for a, x, y in plan["moves"]:
             right, colour = ("load", WHITE) if y == "apps" else ("to card" if on_card(y) else "unload", GREY)
             rows.append(Row(b.info(a)[0], None, right, colour))
         rows += [Row(k.replace("_", " "), None, "set", BLUE) for k in sorted(plan["values"])]
-        self.go(lambda: ("What will change", rows, "C: do it   F: back"))
+        self.go(lambda: ("What will change", rows, "C: apply   F: back"))
 
     def twice(self, e):
         folder, places = e.folder, e.places
@@ -567,10 +567,10 @@ class ProfilesApp(App):
         def keep(place):
             self.badge.keep(folder, place, places)
             self.back()
-            self.said = "The other is in spare"
+            self.said = "Other copy set aside"
 
-        return "Here twice: keep", [
-            Row("Loaded one" if p == "apps" else "Unloaded one" if p == "off" else "One on card",
+        return "Found twice. Keep:", [
+            Row("Loaded copy" if p == "apps" else "Unloaded copy" if p == "off" else "Copy on card",
                 lambda p=p: keep(p), self.badge.info(folder, p)[1]) for p in places], self.badge.info(folder)[0]
 
     def cut(self):
@@ -578,7 +578,7 @@ class ProfilesApp(App):
             self.badge.undo()
             self.set_to_work(0)
 
-        return "Switch cut short", [Row("Finish it", lambda: self.set_to_work(0), colour=GREEN), Row("Undo it", undo, colour=AMBER)], \
+        return "Change interrupted", [Row("Finish", lambda: self.set_to_work(0), colour=GREEN), Row("Undo", undo, colour=AMBER)], \
             "C: choose   F: leave"
 
     def touches(self, switch):
@@ -602,7 +602,7 @@ class ProfilesApp(App):
         else:
             self.home()
         if restart and not self.switching:
-            self.go(lambda: ("Some are updated", [Row("Restart the badge", machine.reset, colour=GREEN)], ""))
+            self.go(lambda: ("Some apps updated", [Row("Restart the badge", machine.reset, colour=GREEN)], ""))
         self.error = why
 
     def switch(self):
@@ -639,7 +639,7 @@ class ProfilesApp(App):
         if self.dialog:
             self.dialog.draw(ctx)
         elif self.work:
-            self.words(ctx, "Switching..." if self.switching else self.installer.doing, -20, 24 if self.switching else 20, WHITE)
+            self.words(ctx, "Applying..." if self.switching else self.installer.doing, -20, 24 if self.switching else 20, WHITE)
             if not self.switching:
                 self.words(ctx, self.about, -50, 16, BLUE, 180)
                 if self.done:

@@ -109,7 +109,7 @@ class Badge:
             return self.off
         path = self.cards_in().get(place)
         if path is None:
-            raise ValueError("Put the SD card back in")
+            raise ValueError("Reinsert the SD card")
         return path + "/badge_profiles/apps"
 
     def busy(self, place):
@@ -191,7 +191,7 @@ class Badge:
         if not isinstance(got, dict) or "profiles" not in got:
             raise ValueError("profiles.json is damaged")
         if got.get("version") != VERSION:
-            raise ValueError("Profiles are from a newer app")
+            raise ValueError("Made by a newer version")
         return got
 
     def save(self, data):
@@ -255,7 +255,7 @@ class Badge:
         places, data = self.places(), self.load()
         to = self.a_card()
         if not to:
-            raise ValueError("No SD card is in")
+            raise ValueError("No SD card inserted")
         move = [a for a in sorted(places) if places[a][0] == "off"]
         for a in move:
             if len(places[a]) > 1:
@@ -291,7 +291,7 @@ class Badge:
                 needed += size(self.path(a) + "/" + folder, block)[1]
         for place, room in card.items():
             if room > disk(self.path(place)[:-20])[1]:
-                raise ValueError("Not enough room on the card")
+                raise ValueError("Not enough space on card")
         short = needed - freed + SPARE_ROOM - free
         if needed and short > 0:
             short -= self.uncounted(block)
@@ -344,7 +344,7 @@ class Badge:
                 # It can be undone without the card if nothing is only there
                 if on_card(b):
                     if not exists(self.path(a) + "/" + folder):
-                        raise ValueError("Put the SD card back in")
+                        raise ValueError("Reinsert the SD card")
                 elif exists(self.path(b) + "/" + folder):
                     moves.append([folder, b, "off"])
                 continue

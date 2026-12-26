@@ -124,7 +124,7 @@ class Installer:
     def sort(self, sources, new):
         """({path: where it is} to keep, [(where, path)] to put aside, [path] of the release to put aside)"""
         keep, aside, beaten = {}, [], []
-        self.doing = "Sorting out files"
+        self.doing = "Checking files"
         for at, was in sources:
             for p in walk(at):
                 if p[-1] == "/":  # an empty folder
@@ -154,7 +154,7 @@ class Installer:
     def put_aside(self, folder, aside, beaten=(), data=None):
         if not (aside or beaten):
             return
-        self.doing = "Putting aside"
+        self.doing = "Setting files aside"
         home = self.home_of(self.badge.a_card() or "off")
         make(home)
         make(home + "/aside")
@@ -224,7 +224,7 @@ class Installer:
                     f.write(piece)
                     yield len(piece)
             if crc(to + "/" + p) != new[p][1]:
-                raise OSError("%s was not written well" % p)
+                raise OSError("%s: write failed" % p)
         for p, at in keep.items():
             folder_for(to, p)
             if p[-1] != "/":

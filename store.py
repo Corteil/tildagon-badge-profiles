@@ -170,7 +170,7 @@ def look(data, release):
         raise ValueError(DAMAGED)
     # git writes the commit in it. For a Codeberg app the store gives a tag instead, which can't be compared
     if len(release) == 40 and ends.get("comment", release) != release:
-        raise ValueError("The store sent another release")
+        raise ValueError("Wrong version received")
     if "app.py" not in out and "app.mpy" not in out:
-        raise ValueError("There is no app in it")
+        raise ValueError("No app in the download")
     return out
