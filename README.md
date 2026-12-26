@@ -23,7 +23,7 @@ Up and down pick a line, C chooses it, F goes back.
 - **New profile**: the badge as it is now. With no name typed it is "Profile 1" and so on.
   With a keyboard, such as the Keyboard Hexpansion or one on USB, you type the name; without, you pick its letters.
 - **A profile** has these:
-  - **Initialise**: change the badge to it.
+  - **Activate**: change the badge to it.
   - **Choose apps**: which apps it loads.
   - **Wi-Fi** and **App settings**: whether it keeps those too. See below.
   - **Overwrite**: replace it with the badge's current setup.
