@@ -284,8 +284,8 @@ class ProfilesApp(App):
     def apps(self):
         """What can be done with the apps, without a profile."""
         rows = [Row("Load or unload", lambda: self.pick_apps(None), colour=BLUE),
-                Row("Update apps", lambda: self.open_store(self.update_page), colour=BLUE),
-                Row("Delete apps", lambda: self.open_store(self.delete_page), colour=BLUE)]
+                Row("Update apps", lambda: self.open_store(lambda: self.go(self.update_page)), colour=BLUE),
+                Row("Delete apps", self.open_delete, colour=BLUE)]
         to = self.badge.load().get("to", "card")
         rows.append(Row("Unload to", self.unload_to, "badge" if to == "badge" else "SD card" if self.badge.cards()
                         else "badge, no card", BLUE))
@@ -413,29 +413,44 @@ class ProfilesApp(App):
 
     # ---- the app store ---------------------------------------------------
 
-    def open_store(self, page):
-        """Ask the store about the apps, then show the page."""
-        self.store = {}
+    def ask_store(self):
+        """Get the store's list, and save it. If that fails, the one there was stays."""
+        i = self.installer
+        i.doing = "Connecting to Wi-Fi"
+        if not wifi.status():
+            try:
+                wifi.connect()
+            except OSError:  # the badge is still trying since it started, and won't be asked twice
+                pass
+            start = time.ticks_ms()
+            while not wifi.status():
+                if time.ticks_diff(time.ticks_ms(), start) > WIFI_WAIT:
+                    raise ValueError("No Wi-Fi")
+                yield None
+        i.doing = "Checking the store"
+        yield None  # so that the screen says so
+        data = yield from fetch(get, INDEX)
+        self.store = index(data, i.wanted())
+        i.save_store(self.store)
 
-        def steps():
-            i = self.installer
-            if not wifi.status():
-                try:
-                    wifi.connect()
-                except OSError:  # the badge is still trying since it started, and won't be asked twice
-                    pass
-                start = time.ticks_ms()
-                while not wifi.status():
-                    if time.ticks_diff(time.ticks_ms(), start) > WIFI_WAIT:
-                        raise ValueError("No Wi-Fi")
-                    yield None
-            i.doing = "Checking the store"
-            yield None  # so that the screen says so
-            data = yield from fetch(get, INDEX)
-            self.store = index(data, i.wanted())
-
-        self.start_work(steps(), lambda: self.go(page))
+    def open_store(self, then):
+        self.start_work(self.ask_store(), then)
         self.installer.doing = "Connecting to Wi-Fi"
+
+    def open_delete(self):
+        """From the saved list, if there is one: most of it needs no Wi-Fi."""
+        self.store = self.installer.saved_store()
+        if self.store:
+            return self.go(self.delete_page)
+        self.open_store(lambda: self.go(self.delete_page))
+
+    def new_list(self):
+        def then():
+            self.picked = 0
+            self.refresh()
+            self.said = "List refreshed"
+
+        self.open_store(then)
 
     def update_page(self):
         b, i = self.badge, self.installer
@@ -458,10 +473,9 @@ class ProfilesApp(App):
 
         here = sorted((item["name"].lower(), a) for a, item in self.store.items()
                       if self.installer.state(a, item) != "gone")
-        if not here:
-            return "No store apps", [], "Nothing to delete"
-        return "Delete an app", [Row(self.store[a]["name"], lambda a=a: ask(a), self.badge.info(a)[1])
-                                 for _, a in here], "C: choose   F: back"
+        rows = [Row(self.store[a]["name"], lambda a=a: ask(a), self.badge.info(a)[1]) for _, a in here]
+        rows.append(Row("Refresh list", self.new_list, colour=BLUE))  # for an app installed since it was saved
+        return "Delete an app" if here else "Nothing to delete", rows, "C: choose   F: back"
 
     def store_app(self, folder):
         i, item = self.installer, self.store[folder]
@@ -503,9 +517,14 @@ class ProfilesApp(App):
 
         def steps():
             i.aside = 0
-            self.about = self.store[folder]["name"]
+            item = self.store[folder]
+            self.about = item["name"]
             loaded = self.badge.places()[folder][0] == "apps"
-            yield from i.delete(folder, self.store[folder])
+            if i.needs_store(folder):  # and what it has now, not what was saved
+                yield from self.ask_store()
+                item = self.store.get(folder, item)
+                self.done = 0
+            yield from i.delete(folder, item)
             self.restart = loaded
             self.note("Deleted" + (", your files kept" if i.kept(folder) else ""))
 
