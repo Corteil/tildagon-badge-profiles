@@ -102,6 +102,12 @@ were set aside.
 Not covered: apps copied to the badge by hand under another name, backgrounds and patterns, and Badge Profiles itself. Like
 the badge's own app store, the download doesn't check the server's certificate.
 
+## Less room on the badge
+
+`python3 tools/build.py --mpy-cross PATH` compiles the app into `build/badge_profiles`: 40 KB on the badge, not 92. It needs
+the mpy-cross of MicroPython 1.28. Remove the old `.py` files from `/apps/badge_profiles` (but not `__init__.py`), as they would run
+instead.
+
 ## Tests
 
 `python3 tests/test_badge_profiles.py`, or with MicroPython for Linux, where it also cuts the power at every write of a
