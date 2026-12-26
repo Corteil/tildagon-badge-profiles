@@ -555,7 +555,7 @@ def test_the_pages_with_a_card():
     assert (a.rows[-1].text, a.rows[-1].right) == ("Unload to", "badge, no card")
     from_apps(a, "Load or unload")
     choose(a, "serial link")
-    choose(a, "Continue")
+    choose(a, "Save")
     choose(a, "Apply and restart")
     wait(a, 50)
     insert()
@@ -909,13 +909,13 @@ def test_the_store_pages():
     real, app_module.get = app_module.get, shop
     try:
         online[0] = False
-        from_apps(a, "Update or delete")
+        from_apps(a, "Update")
         assert "Connecting to Wi-Fi" in drawn(a) and "F: stop" in drawn(a)
         for _ in range(30):
             wait(a, 50)
         tap(a, "CANCEL")
         assert not a.work and a.error == "Stopped" and a.title == "Apps"
-        from_apps(a, "Update or delete")
+        from_apps(a, "Update")
         for _ in range(600):
             wait(a, 50)
             drawn(a)
@@ -933,7 +933,7 @@ def test_the_store_pages():
                     return
             assert False
 
-        from_apps(a, "Update or delete")
+        from_apps(a, "Update")
         until_done()
         assert a.title == "2 to update" and [(r.text, r.right) for r in a.rows] == [
             ("Update all", "2"), ("game", "update"), ("tool", "update")], a.rows
@@ -948,17 +948,30 @@ def test_the_store_pages():
         assert len(resets) == 1 and b.info(GAME)[1] == "1.10" and b.info("Some_one_tool")[1] == "1"
         a = opened(b)
         assert a.said == "3 files set aside" and "note" not in b.load(), (a.said, a.error, a.title)
-        from_apps(a, "Update or delete")
+        from_apps(a, "Update")
         until_done()
         assert a.title == "All up to date"
         choose(a, "game")
-        choose(a, "Delete")
+        assert [r.text for r in a.rows] == ["Reinstall"]
+        tap(a, "CANCEL", "CANCEL")
+        from_apps(a, "Delete")
+        until_done()
+        assert a.title == "Delete an app" and [(r.text, r.right) for r in a.rows] == [("game", "1.10"), ("tool", "1")]
+        choose(a, "game")
+        assert a.title == "Delete game?"
+        tap(a, "CANCEL")
+        assert a.title == "Delete an app" and GAME in b.places()
+        choose(a, "game")
         choose(a, "Yes")
         until_done()
         assert len(resets) == 2 and GAME not in b.places()
         a = opened(b)
         assert a.said == "Deleted, your files kept"
-        from_apps(a, "Update or delete")
+        from_apps(a, "Delete")
+        until_done()
+        assert [r.text for r in a.rows] == ["tool"]  # it can't be deleted twice
+        tap(a, "CANCEL")
+        from_apps(a, "Update")
         until_done()
         choose(a, "game")
         assert [r.text for r in a.rows] == ["Install", "Restores your files"]
@@ -969,7 +982,7 @@ def test_the_store_pages():
         in_store(release("game", "1.11", TWO, "e"), release("tool", "2", ONE, "e"))
         del shelf["https://store/tool-" + "e" * 40]
         a = opened(b)
-        from_apps(a, "Update or delete")
+        from_apps(a, "Update")
         until_done()
         choose(a, "Update all")
         n = len(resets)
@@ -982,7 +995,7 @@ def test_the_store_pages():
         files.write(b.home + "/put.json", {"folder": GAME, "place": "apps", "kept": None})
         a = opened(b)
         assert a.title == "Update interrupted"
-        choose(a, "Finish")
+        choose(a, "Continue")
         until_done()
         assert get(ROOT + "/apps/" + GAME + "/app.py") == "newest" and len(resets) == n + 2
         # Or on its way to a card that is lost
@@ -1447,7 +1460,7 @@ def test_the_pages():
     del resets[:]
     assert [r.text for r in a.rows] == ["New profile", "Apps"]
     choose(a, "Apps")
-    assert [r.text for r in a.rows] == ["Load or unload", "Update or delete", "Unload to"]
+    assert [r.text for r in a.rows] == ["Load or unload", "Update", "Delete", "Unload to"]
     tap(a, "CANCEL")
     assert a.title == "Badge Profiles" and a.rows[a.picked].text == "Apps"
     choose(a, "New profile")
@@ -1486,10 +1499,10 @@ def test_the_pages():
     assert len(resets) == 2 and a.badge.loaded() == sorted(APPS)
     a = opened(a.badge)
     from_apps(a, "Load or unload")
-    choose(a, "Continue")
+    choose(a, "Save")
     assert a.said == "No changes needed"
     choose(a, "serial link")
-    choose(a, "Continue")
+    choose(a, "Save")
     assert [r.text for r in a.rows[1:]] == ["serial link"]
     tap(a, "CANCEL")
     assert a.title == "2 of 3 apps"
@@ -1530,14 +1543,14 @@ def test_names():
         typed(a, name)
     choose(a, "New profile")
     typed(a, "One")
-    assert a.error == "Name already in use"
+    assert a.error == "Name already taken"
     choose(a, "New profile")
     typed(a, False)
     assert len(a.badge.load()["profiles"]) == 2 and not a.dialog
     choose(a, "Two")
     choose(a, "Rename")
     typed(a, "One")
-    assert a.error == "Name already in use" and a.title == "Two"
+    assert a.error == "Name already taken" and a.title == "Two"
 
 
 def test_a_missing_app():
@@ -1558,7 +1571,7 @@ def test_a_missing_app():
 
 
 def test_a_switch_that_was_cut_short():
-    for how, want in (("Finish", ["serial_link"]), ("Undo", sorted(APPS))):
+    for how, want in (("Continue", ["serial_link"]), ("Undo", sorted(APPS))):
         b = fresh()
         b.begin(flip(b))
         os.mkdir(ROOT + "/apps_off")
@@ -1570,7 +1583,7 @@ def test_a_switch_that_was_cut_short():
         wait(a, 50)
         assert resets and b.loaded() == want and not b.cut_short()
         whole(b, ROOT)
-        assert json.loads(get(ROOT + "/settings.json"))["name"] == ("Bench" if how == "Finish" else "Sam")
+        assert json.loads(get(ROOT + "/settings.json"))["name"] == ("Bench" if how == "Continue" else "Sam")
 
 
 def test_cut_short_and_installed_again():
@@ -1580,7 +1593,7 @@ def test_cut_short_and_installed_again():
     os.rename(ROOT + "/apps/tildagon_text", ROOT + "/apps_off/tildagon_text")
     put(ROOT + "/apps/tildagon_text/app.py", "# from the store")
     a = opened(b)
-    choose(a, "Finish")
+    choose(a, "Continue")
     wait(a, 50)
     assert a.title == "Found twice. Keep:" and b.cut_short()
     choose(a, "Unloaded copy")
@@ -1600,7 +1613,7 @@ def test_twice_before_a_switch():
     a.badge.settings.set("name", "Alex")
     from_apps(a, "Load or unload")
     choose(a, "serial link")
-    choose(a, "Continue")
+    choose(a, "Save")
     assert a.title == "Found twice. Keep:"
     choose(a, "Loaded copy")
     assert a.title == "2 of 3 apps" and a.said == "Other copy set aside"
@@ -1612,7 +1625,7 @@ def test_a_switch_that_fails():
     a = opened(b)
     from_apps(a, "Load or unload")
     choose(a, "serial link")
-    choose(a, "Continue")
+    choose(a, "Save")
     real, before = badge_module.os, resets[:]
 
     class Os:
