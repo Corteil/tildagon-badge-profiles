@@ -98,11 +98,14 @@ class Settings:
 # ---- the badge -----------------------------------------------------------
 
 class Button:
-    def __init__(self, name):
-        self.name = name
+    def __init__(self, name, group="System", parent=None):
+        self.name, self.group, self.parent = name, group, parent
 
     def __contains__(self, other):
-        return other is self
+        return other is self or self.parent is not None and other in self.parent
+
+    def find_parent_in_group(self, group):
+        return self if self.group == group else self.parent and self.parent.find_parent_in_group(group)
 
 
 class Event:
@@ -176,6 +179,9 @@ module("events")
 module("events.input", BUTTON_TYPES=TYPES, ButtonDownEvent=1, ButtonUpEvent=2)
 module("system")
 module("system.eventbus", eventbus=bus)
+scheduler = Module()
+scheduler.apps = []
+module("system.scheduler", scheduler=scheduler)
 package = module("badge_profiles")
 package.__path__ = [HERE + "/.."] if sys.implementation.name != "micropython" else HERE + "/.."
 from badge_profiles import app as app_module, badge as badge_module, files, installer as installer_module, store
@@ -1646,6 +1652,66 @@ def test_a_held_c_and_f():
         a._down(Event(TYPES["CANCEL"]))
         wait(a, 300)
     assert not a.gone and a.title == "Apps"  # one page back, not two
+
+
+class KeyboardApp:
+    """The Keyboard Hexpansion's."""
+
+
+def keys(a, *names):
+    parents = {"ENTER": "CONFIRM", "ESCAPE": "CANCEL", "LEFT": "LEFT", "RIGHT": "RIGHT", "DOWN": "DOWN", "UP": "UP"}
+    for name in names:
+        e = Event(Button(name, "Keyboard", TYPES.get(parents.get(name))))
+        a._down(e)
+        a._up(e)
+        wait(a, 50)
+        drawn(a)
+
+
+def test_a_name_from_a_keyboard():
+    a = opened(fresh())
+    choose(a, "New profile")
+    assert isinstance(a.dialog, Dialog) and a.dialog.title == "Profile name"  # none fitted: the wheel of letters
+    typed(a, False)
+    scheduler.apps.append(KeyboardApp())
+    try:
+        assert a.rows[a.picked].text == "New profile"
+        a._down(Event(TYPES["CONFIRM"]))
+        assert isinstance(a.dialog, app_module.Typing)
+        assert "Profile name" in drawn(a) and "Profile 1" in drawn(a)
+        for _ in range(9):  # C is still held from opening it
+            wait(a, 300)
+            a._down(Event(TYPES["CONFIRM"]))
+        assert a.dialog and not a.badge.load()["profiles"]
+        a._up(Event(TYPES["CONFIRM"]))
+        keys(a, "SHIFT", "C", "A", "X", "BACKSPACE", "M", "P", "SPACE", "2", "LEFT", "LEFT", "!", "RIGHT", "UP", "TAB")
+        assert (a.dialog.text, a.dialog.at) == ("Camp! 2", 6) and a.rows[a.picked].text == "New profile"
+        keys(a, "ENTER")
+        wait(a, 700)
+        assert not a.dialog and list(a.badge.load()["profiles"]) == ["Camp! 2"] and a.said == "Saved"
+        # Rename has the name in it, F or Esc leaves it as it was, and there is a longest
+        choose(a, "Camp! 2")
+        choose(a, "Rename")
+        assert a.dialog.text == "Camp! 2" and a.dialog.title == "New name"
+        keys(a, *["SHIFT", "W"] * 30)
+        assert a.dialog.text == "Camp! 2" + "W" * 11
+        keys(a, "ESCAPE")
+        wait(a, 700)
+        assert not a.dialog and a.title == "Camp! 2"
+        choose(a, "Rename")
+        tap(a, "CANCEL")
+        wait(a, 700)
+        assert not a.dialog and a.title == "Camp! 2"
+    finally:
+        del scheduler.apps[:]
+    # Any other keyboard counts from its first key
+    a = opened(fresh())
+    keys(a, "DOWN", "UP", "ENTER")
+    assert isinstance(a.dialog, app_module.Typing)
+    wait(a, 700)
+    keys(a, "ENTER")  # with nothing typed
+    wait(a, 700)
+    assert list(a.badge.load()["profiles"]) == ["Profile 1"]
 
 
 def test_long_names():

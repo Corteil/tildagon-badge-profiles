@@ -10,6 +10,7 @@ from app import App
 from app_components.dialog import TextDialog
 from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 from system.eventbus import eventbus
+from system.scheduler import scheduler
 
 from .badge import Badge, Twice, on_card
 from .installer import Installer
@@ -52,6 +53,57 @@ class Row:
         self.text, self.do, self.right, self.colour = text, do, right, colour
 
 
+class Typing:
+    """Text typed on a keyboard, for where the firmware's TextDialog has its wheel of letters."""
+
+    def __init__(self, title, text, unnamed):
+        self.title, self.text, self.unnamed = title, text, unnamed
+        self.at = len(text)    # where the cursor is
+        self.shift = False
+        self._result = None    # as TextDialog has it: the text, or False
+
+    def key(self, button):
+        name = button.name
+        if BUTTON_TYPES["CANCEL"] in button:
+            self._result = False
+        elif BUTTON_TYPES["CONFIRM"] in button:
+            self._result = self.text
+        elif BUTTON_TYPES["LEFT"] in button:
+            self.at = max(0, self.at - 1)
+        elif BUTTON_TYPES["RIGHT"] in button:
+            self.at = min(len(self.text), self.at + 1)
+        elif button.find_parent_in_group("Keyboard") is None:
+            return
+        elif name == "SHIFT":  # the keyboards send it just before a capital
+            self.shift = True
+            return
+        elif name == "BACKSPACE":
+            if self.at:
+                self.text = self.text[:self.at - 1] + self.text[self.at:]
+                self.at -= 1
+        elif name == "SPACE" or len(name) == 1:
+            letter = " " if name == "SPACE" else name if self.shift else name.lower()
+            if len(self.text) < LONGEST:
+                self.text = self.text[:self.at] + letter + self.text[self.at:]
+                self.at += 1
+        self.shift = False
+
+    def draw(self, ctx):
+        ctx.text_align = ctx.CENTER
+        ctx.font_size = 22
+        ctx.rgb(0.8, 0.85, 1.0).move_to(0, -56).text(self.title)
+        ctx.rgb(0.16, 0.26, 0.42).rectangle(-104, -20, 208, 40).fill()
+        ctx.font_size = 26
+        shown = self.text or self.unnamed
+        while ctx.font_size > 12 and ctx.text_width(shown) > 192:
+            ctx.font_size -= 1
+        wide = ctx.text_width(shown)
+        ctx.rgb(*(WHITE if self.text else GREY)).move_to(0, 0).text(shown)
+        ctx.rgb(*GREEN).rectangle(ctx.text_width(self.text[:self.at]) - wide / 2, -14, 2, 28).fill()
+        ctx.font_size = 15
+        ctx.rgb(*GREY).move_to(0, 48).text("Enter: OK   Esc: back")
+
+
 class ProfilesApp(App):
     def __init__(self):
         super().__init__()
@@ -69,6 +121,7 @@ class ProfilesApp(App):
         self.switching = False
         self.restart = self.shown = False
         self.done = self.total = 0  # bytes to copy
+        self.keys = False      # whether a key of a keyboard has been pressed
         self.down = {}         # C and F while down: when the badge last sent it. It repeats a held button
         self.updated = self.paused = time.ticks_add(time.ticks_ms(), -2 * GAP)
         eventbus.on(ButtonDownEvent, self._down, self)
@@ -109,17 +162,25 @@ class ProfilesApp(App):
                 self.down.pop(name, None)
 
     def _down(self, event):
+        if event.button.find_parent_in_group("Keyboard") is not None:
+            self.keys = True
         for name in ("CANCEL", "CONFIRM", "UP", "DOWN"):
             if BUTTON_TYPES[name] in event.button:
                 break
         else:
+            name = None
+        if self.dialog:
+            if isinstance(self.dialog, Typing) and not (name in ("CANCEL", "CONFIRM") and self._repeated(name)):
+                self.dialog.key(event.button)
+            return
+        if not name:
             return
         if self.work and name == "CANCEL" and not self.switching and self.installer.sure and not self._repeated(name):
             self.work.close()
             self.work = None
             self.stopped("Stopped")
             return
-        if self.dialog or self.work:
+        if self.work:
             return
         if name in ("UP", "DOWN"):
             if self.rows:
@@ -192,8 +253,15 @@ class ProfilesApp(App):
     def ask(self, title, text, unnamed, then):
         """then is given the name typed, or unnamed if there is none."""
         self.named, self.unnamed = then, unnamed
-        self.dialog = TextDialog(title, self)
-        self.dialog.text = text
+        if self.keyboard():
+            self.dialog = Typing(title, text, unnamed)
+        else:
+            self.dialog = TextDialog(title, self)
+            self.dialog.text = text
+
+    def keyboard(self):
+        """Whether there is one: the Keyboard Hexpansion's app runs, or a key has been pressed, on USB maybe."""
+        return self.keys or any(type(a).__name__ == "KeyboardApp" for a in scheduler.apps)
 
     # ---- the pages -------------------------------------------------------
 
@@ -253,7 +321,7 @@ class ProfilesApp(App):
         n = 1
         while "Profile %d" % n in data["profiles"]:
             n += 1
-        self.ask("Its name", "", "Profile %d" % n, self.save_as)
+        self.ask("Profile name", "", "Profile %d" % n, self.save_as)
 
     def save_as(self, name):
         data = self.badge.load()

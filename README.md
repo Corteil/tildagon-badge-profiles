@@ -21,6 +21,7 @@ mpremote reset
 Up and down pick a line, C chooses it, F goes back.
 
 - **New profile**: the badge as it is now. With no name typed it is "Profile 1" and so on.
+  With a keyboard, such as the Keyboard Hexpansion or one on USB, you type the name; without, you pick its letters.
 - **A profile**: switch to it, pick its apps, save over it, rename or delete it. Deleting one deletes no app.
 - **Put it back**: as the badge was before the last switch.
 - **Apps**: what can be done without a profile:
