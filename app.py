@@ -303,7 +303,7 @@ class ProfilesApp(App):
         p = self.badge.load()["profiles"][name]
         on = lambda part: "off" if p.get(part) is None else "on"
         return name, [
-            Row("Use this profile", lambda: self.switch_to(name), colour=GREEN),
+            Row("Initialise", lambda: self.switch_to(name), colour=GREEN),
             Row("Choose apps", lambda: self.pick_apps(name), str(len(p["apps"]))),
             Row("Wi-Fi", lambda: self.toggle(name, "wifi"), on("wifi")),
             Row("App settings", lambda: self.toggle(name, "app_settings"), on("app_settings")),

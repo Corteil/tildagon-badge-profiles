@@ -1482,7 +1482,7 @@ def test_the_pages():
     tap(a, "CANCEL")
     assert (a.rows[1].text, a.rows[1].right) == ("Work", "changed")
     choose(a, "Work")
-    choose(a, "Use this profile")
+    choose(a, "Initialise")
     assert [(r.text, r.right) for r in a.rows[1:]] == [("ace commander", "unload"), ("tildagon text", "unload")]
     assert not a.badge.cut_short()
     tap(a, "UP", "UP", "UP")
@@ -1563,10 +1563,10 @@ def test_a_missing_app():
     choose(a, "Choose apps")
     assert ("serial_link", "missing") in [(r.text, r.right) for r in a.rows]
     tap(a, "CANCEL")
-    choose(a, "Use this profile")
+    choose(a, "Initialise")
     assert a.said == "1 missing, no changes"
     a.badge.settings.set("name", "Alex")
-    choose(a, "Use this profile")
+    choose(a, "Initialise")
     assert [(r.text, r.right) for r in a.rows[1:]] == [("serial_link", "missing"), ("name", "set")]
 
 
