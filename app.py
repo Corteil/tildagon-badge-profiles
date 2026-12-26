@@ -55,7 +55,8 @@ class Row:
 class ProfilesApp(App):
     def __init__(self):
         super().__init__()
-        self.badge = Badge(settings, __file__.split("/")[-2], cards=cards, number=machine.unique_id().hex())
+        self.badge = Badge(settings, __file__.split("/")[-2], cards=cards, number=machine.unique_id().hex(),
+                           mounts=lambda: [path for _, path in vfs.mount()])
         self.installer = Installer(self.badge, get)
         self.store = {}        # the store's apps that matter here, by folder
         self.stack = []        # the pages gone through to get here: (how to make it, the row picked)

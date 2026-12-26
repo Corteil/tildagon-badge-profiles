@@ -402,6 +402,41 @@ def test_room():
         badge_module.disk = real
 
 
+def test_free_space():
+    """Folders that statvfs counts twice are not a reason to refuse. Only on MicroPython, with LittleFS."""
+    try:
+        import vfs
+        vfs.VfsLfs2
+    except (ImportError, AttributeError):
+        return
+    bench = Bench(vfs, False)
+    b = bench.on()
+    try:
+        block, free = files.disk(bench.ROOT)
+        assert b.uncounted(block) == 0  # nothing there yet
+        for n in range(10):
+            put("%s/apps/a%d/inner/app.py" % (bench.ROOT, n), "x")
+        block, free = files.disk(bench.ROOT)
+        assert b.twice and b.uncounted(block) == 21 * 2 * block, b.uncounted(block)
+        assert os.listdir(bench.ROOT) == ["apps"]
+        # Another disk's folders are not the badge's
+        b.mounts = lambda: ["/", bench.ROOT + "/apps/a1"]
+        assert b.uncounted(block) == 19 * 2 * block
+        b.mounts = lambda: ["/"]
+        # What there is room for in truth
+        true, wrote = (free + b.uncounted(block)) // block, 0
+        try:
+            with open(bench.ROOT + "/fill", "wb") as f:
+                while True:
+                    f.write(bytes(block))
+                    wrote += 1
+        except OSError:
+            pass
+        assert free // block < true - 40 and true - 3 <= wrote <= true, (free // block, true, wrote)
+    finally:
+        bench.off()
+
+
 def test_a_copy_that_goes_wrong():
     b = fresh()
     card = insert()

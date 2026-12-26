@@ -85,6 +85,20 @@ def disk(path):
     return s[1], s[1] * s[3]
 
 
+def folders_in(path, skip=()):
+    """How many folders are in path, at any depth. skip: other disks, that only show up there."""
+    n = 0
+    if hasattr(os, "ilistdir"):  # much quicker than a stat of every file
+        inside = [e[0] for e in os.ilistdir(path or "/") if e[1] & 0x4000]
+    else:
+        inside = [e for e in os.listdir(path or "/") if is_folder(path + "/" + e)]
+    for name in inside:
+        p = path + "/" + name
+        if p not in skip:
+            n += 1 + folders_in(p, skip)
+    return n
+
+
 def copy(a, b):
     """Copy a folder, reading each file back to compare. Yields the bytes done, now and then."""
     os.mkdir(b)

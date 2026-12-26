@@ -145,6 +145,8 @@ class Installer:
         """Whether files of these sizes fit on the disk that path is on."""
         block, free = disk(path or "/")
         need = sum(-(-n // block) * block for n in sizes) + 2 * block * 4 + extra
+        if need > free and path == self.badge.root:
+            free += self.badge.uncounted(block)
         if need > free:
             raise ValueError("%s needs %d KB more" % (
                 "Badge" if path == self.badge.root else "Card", (need - free) // 1024 + 1))
