@@ -1368,6 +1368,30 @@ def test_the_passphrase():
     for words in (WORDS, "h\u00e9llo w\u00f6rld", "x" * 80):
         assert value(secret.stretch(words, b"salt" * 4, 321)) == hashlib.pbkdf2_hmac("sha256", words.encode(), b"salt" * 4, 321)
 
+    # fast.py is for the badge; what uses it is tried here with a stand-in, right and wrong
+    class Rounds:
+        off = 0
+
+        def __init__(self, a, b, u):
+            self.a, self.b, self.u, self.out = a, b, u, int.from_bytes(u, "big")
+
+        def go(self, times):
+            for _ in range(times):
+                self.u = secret.sha(self.b + secret.sha(self.a + self.u))
+                self.u = bytes([self.u[0] ^ self.off]) + self.u[1:]
+                self.out ^= int.from_bytes(self.u, "big")
+
+        last = lambda self: self.u
+        digest = lambda self: self.out.to_bytes(32, "big")
+
+    module("badge_profiles.fast", Rounds=Rounds)
+    try:
+        for Rounds.off in (0, 1):
+            for n in (1, 2, 100, 101, 350):
+                assert value(secret.stretch(WORDS, b"salt", n)) == hashlib.pbkdf2_hmac("sha256", WORDS.encode(), b"salt", n), n
+    finally:
+        del sys.modules["badge_profiles.fast"], package.fast
+
     def do():
         for what in ({}, {"a": "x" * 9}, {"wifi_password": "p\u00e4ss" * 30}):
             box = value(secret.lock(WORDS, what))

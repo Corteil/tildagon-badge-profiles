@@ -10,7 +10,8 @@ import hashlib
 import json
 import os
 
-ROUNDS = 20000
+ROUNDS = 40000  # about 10 s on the badge
+STEP = 100      # rounds between two looks at the screen
 SHORTEST = 8
 CBC = 2
 
@@ -31,15 +32,36 @@ def hmac(key, data):
     return sha(b + sha(a + data))
 
 
+def quick(a, b, u):
+    """fast.py's way of doing the rounds, or None if there is none here, or it isn't right."""
+    try:
+        from .fast import Rounds
+        r = Rounds(a, b, u)
+        r.go(1)
+        if r.last() == sha(b + sha(a + u)):
+            return Rounds(a, b, u)
+    except ImportError:  # a computer
+        pass
+    return None
+
+
 def stretch(words, salt, rounds):
     """PBKDF2, the first 32 bytes. It takes seconds, so it yields now and then."""
     a, b = pads(words.encode())
     u = sha(b + sha(a + salt + b"\0\0\0\1"))
+    r = quick(a, b, u)
+    if r:
+        left = rounds - 1
+        while left:
+            r.go(min(left, STEP))
+            left -= min(left, STEP)
+            yield 0
+        return r.digest()
     out = int.from_bytes(u, "big")
     for n in range(1, rounds):
         u = sha(b + sha(a + u))
         out ^= int.from_bytes(u, "big")
-        if n % 100 == 0:
+        if n % STEP == 0:
             yield 0
     return out.to_bytes(32, "big")
 
