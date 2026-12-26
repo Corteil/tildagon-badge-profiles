@@ -22,6 +22,7 @@ RECORD = ".badge_profiles.json"
 STORES = ("metadata.json", "tildagon.toml", "tildagon.json", RECORD)  # the store and this app write or remove these
 LISTED = ("name", "version", "url", "hash")  # of an app, in the saved list
 LITTLE_ROOM = 16384
+DAY = 24 * 60 * 60
 
 
 def remove_file(path):
@@ -70,6 +71,7 @@ class Installer:
         self.new = badge.home + "/new"
         self.journal = badge.home + "/put.json"
         self.list = badge.home + "/store.json"
+        self.asked = badge.home + "/asked.json"  # when that was, in seconds
 
     # ---- what there is ---------------------------------------------------
 
@@ -131,6 +133,21 @@ class Installer:
                 write(self.list, out)
         except OSError:
             remove_file(self.list + ".new")  # no room: it is asked again the next time
+
+    def save_time(self, now):
+        try:
+            make(self.badge.home)
+            write(self.asked, now)
+        except OSError:
+            remove_file(self.asked + ".new")
+
+    def is_old(self, now):
+        """Whether the saved list is a day old. A badge that has just started may not know the time yet."""
+        try:
+            was = read(self.asked, None)
+        except (OSError, ValueError):
+            was = None
+        return not isinstance(was, int) or not 0 <= now - was < DAY
 
     def saved_store(self):
         """The list as it was the last time, or {}."""

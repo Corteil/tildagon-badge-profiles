@@ -153,6 +153,11 @@ class Clock:
     def ticks_ms(self):
         return self.now
 
+    def time(self):
+        return 800000000 + self.now // 1000 + self.skipped
+
+    skipped = 0  # s
+
     def ticks_add(self, a, b):
         return a + b
 
@@ -2295,6 +2300,77 @@ def test_a_held_c_and_f():
         a._down(Event(TYPES["CANCEL"]))
         wait(a, 300)
     assert not a.gone and a.title == "Apps"  # one page back, not two
+
+
+def test_the_list_once_a_day():
+    b, i, _ = shop_with()
+    real, app_module.get = app_module.get, shop
+    two, tool = release("game", "1.10", TWO, "b"), release("tool", "1", ONE, "d")
+    a = opened(b)
+
+    def until_done():
+        for _ in range(900):
+            wait(a, 50)
+            drawn(a)
+            if not a.work:
+                return
+        assert False
+
+    def opens(text, asks):
+        """Open a page; whether the store was asked."""
+        n = shelf["asked"]
+        from_apps(a, text)
+        assert bool(a.work) == asks, text
+        until_done()
+        assert (shelf["asked"] > n) == asks, text
+        title, said, error = a.title, a.said, a.error
+        tap(a, "CANCEL")
+        return title, said, error
+
+    try:
+        online[0] = True
+        in_store(two)
+        opens("Update apps", True)  # there was none
+        opens("Update apps", False)
+        clock.skipped += 23 * 3600
+        opens("Update apps", False)
+        clock.skipped += 2 * 3600
+        opens("Delete apps", False)  # that needs no new one
+        online[0] = False
+        assert opens("Update apps", False)[2] == ""  # at once, with no waiting for Wi-Fi
+        online[0] = True
+        assert opens("Update apps", True) == ("1 to update", "List refreshed", "")
+        opens("Update apps", False)
+        a = opened(b)
+        opens("Update apps", False)  # also after a restart
+        # The store fails: the saved list, and it isn't tried again and again
+        clock.skipped += 25 * 3600
+
+        def fails_(url):
+            shelf["asked"] += 1
+            raise OSError(116, "ETIMEDOUT")
+
+        app_module.get = a.installer.get = fails_
+        assert opens("Update apps", True) == ("1 to update", "", "Store not answering")
+        opens("Update apps", False)
+        app_module.get = a.installer.get = shop
+        opens("Update apps", False)
+        clock.skipped += 3601
+        opens("Update apps", True)
+        # The badge doesn't know the time yet, and then it does
+        clock.skipped -= 800000000
+        opens("Update apps", True)
+        opens("Update apps", False)
+        clock.skipped += 800000000
+        opens("Update apps", True)
+        opens("Update apps", False)
+        for bad in ("", "{", "null", '"x"', "[1]"):
+            put(i.asked, bad)
+            assert i.is_old(clock.time()), bad
+    finally:
+        clock.skipped = 0
+        app_module.get = real
+        online[0] = True
 
 
 def test_a_button_that_was_never_let_go():

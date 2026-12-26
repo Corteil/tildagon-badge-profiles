@@ -23,6 +23,7 @@ HELD = 1000  # ms: with no C or F for this long, its release was missed
 SHOWN, STEP, TOP = 5, 23, -48  # the rows on the screen at once, and where they go
 LONGEST = 18  # letters in a profile's name
 SLICE = 100  # ms of copying between two looks at the screen
+AGAIN = 3600  # s: after the daily look at the store failed, it isn't tried again for this long
 WIFI_WAIT, NET_WAIT = 25000, 15  # ms for the Wi-Fi to connect, s for the store to answer
 
 WHITE, GREY, BLUE = (0.92, 0.92, 0.92), (0.6, 0.6, 0.6), (0.65, 0.8, 1.0)
@@ -119,6 +120,7 @@ class ProfilesApp(App):
         self.error = self.said = ""
         self.dialog = self.named = None
         self.work = None       # the steps of a switch or an update, while it is done
+        self.tried = None      # when the daily look at the store was last begun
         self.then = None       # what to do after it, if the badge isn't to restart
         self.switching = False
         self.restart = self.shown = False
@@ -297,7 +299,7 @@ class ProfilesApp(App):
         """What can be done with the apps, without a profile."""
         rows = [Row("Load or unload", lambda: self.pick_apps(None), colour=BLUE),
                 Row("Update apps", lambda: self.open_list(self.update_page), colour=BLUE),
-                Row("Delete apps", lambda: self.open_list(self.delete_page), colour=BLUE)]
+                Row("Delete apps", lambda: self.open_list(self.delete_page, False), colour=BLUE)]
         if self.badge.cards():
             rows.append(Row("Library", lambda: self.go(self.library), str(len(self.installer.library())), BLUE))
         to = self.badge.load().get("to", "card")
@@ -447,17 +449,41 @@ class ProfilesApp(App):
         data = yield from fetch(get, INDEX)
         self.store = index(data, i.wanted())
         i.save_store(self.store)
+        i.save_time(int(time.time()))
 
     def open_store(self, then):
         self.start_work(self.ask_store(), then)
         self.installer.doing = "Connecting to Wi-Fi"
 
-    def open_list(self, page):
-        """A page of the saved list, if there is one: it opens at once, with no Wi-Fi."""
-        self.store = self.installer.saved_store()
-        if self.store:
+    def open_list(self, page, daily=True):
+        """A page of the saved list, if there is one: it opens at once, with no Wi-Fi.
+        daily: first ask the store, if that was a day ago and there is Wi-Fi."""
+        saved = self.store = self.installer.saved_store()
+        if not saved:
+            return self.open_store(lambda: self.go(page))
+        now = int(time.time())
+        if not daily or not wifi.status() or not self.installer.is_old(now) or (
+                self.tried is not None and 0 <= now - self.tried < AGAIN):
             return self.go(page)
-        self.open_store(lambda: self.go(page))
+        self.tried = now
+        wrong = []
+
+        def steps():
+            try:
+                yield from self.ask_store()
+            except WRONG as e:  # the saved one will do
+                self.store = saved
+                wrong.append(str(e) or type(e).__name__)
+
+        def then():
+            self.go(page)
+            if wrong:
+                self.error = wrong[0]
+            else:
+                self.said = "List refreshed"
+
+        self.start_work(steps(), then)
+        self.installer.doing = "Checking the store"
 
     def ask_again(self, folders):
         """Before a download: the saved list has no manifests, and may be old. The library has its own."""

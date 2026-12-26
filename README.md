@@ -3,7 +3,7 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.6.1, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
+**Status: 0.6.2, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
 profiles, the SD card, updating, deleting and reinstalling apps, the saved list, the library, the compiled app, making a backup, and
 restoring one app, the settings or everything from it (not yet on a wiped or another badge). On one with
 the badge's ordinary firmware (v2.2.1-rc1): opening it, profiles, the store list, and the encryption. Try it first with
@@ -82,9 +82,9 @@ Update one or all of them, or reinstall one, even one you deleted. F stops it at
 - **An update** is downloaded, checked and built beside the old copy, with your files in it, and then takes its place. If
   anything goes wrong before that, nothing has changed. It needs room on the badge for both copies for a moment, even for an
   app on a card.
-- **The store's list is saved** on the badge, so Update apps, Delete apps and Add apps open at once and with no Wi-Fi. Only the first
-  time is the store asked. **Refresh list** asks it again: do that to look for new releases, or for apps installed since. Before an
-  update or a download the store is always asked, so you get its newest release.
+- **The store's list is saved** on the badge, so Update apps, Delete apps and Add apps open at once and with no Wi-Fi. Once a day,
+  opening Update apps or Add apps asks the store again, if the badge is on Wi-Fi; if that fails you get the saved list. Nothing is
+  asked while the app isn't used. **Refresh list** asks it now, for new releases or for apps installed since. Before an update or a download the store is always asked, so you get its newest release.
 - **Delete apps**: an app that was installed or updated from here can be deleted with no Wi-Fi.
   For any other the store is asked first, to know which files are yours.
 - **Deleting** an app keeps your files, on the SD card if one is in, else on the badge. Install the app again from here and
