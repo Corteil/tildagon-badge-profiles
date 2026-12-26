@@ -63,6 +63,7 @@ class Installer:
         self.badge = badge
         self.get = get      # gives something to read() and close() for a URL
         self.doing = ""     # for the screen
+        self.about = ""     # the app it is doing that to, in a backup
         self.aside = 0      # files put aside
         self.unsaved = ""   # why a download isn't in the library on the card
         self.sure = True    # whether it can still be stopped with nothing changed

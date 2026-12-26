@@ -12,8 +12,10 @@ from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 from system.eventbus import eventbus
 from system.scheduler import scheduler
 
+from .backup import Backup
 from .badge import Badge, Twice, on_card
 from .installer import Installer
+from .secret import SHORTEST
 from .store import INDEX, fetch, index, newer
 
 PAUSE, GAP = 500, 600  # ms: as the app opens, C and F are ignored until they have been up for PAUSE
@@ -277,6 +279,8 @@ class ProfilesApp(App):
                             GREEN if right == "in use" else AMBER if right else WHITE))
         rows.append(Row("New profile", self.save_new, colour=BLUE))
         rows.append(Row("Apps", lambda: self.go(self.apps), colour=BLUE))
+        if self.badge.cards():
+            rows.append(Row("Backup", lambda: self.go(self.backup_page), colour=BLUE))
         if data["before"]:
             rows.append(Row("Undo last change", self.put_back, colour=BLUE))
         return "Badge Profiles", rows, "C: choose   F: leave"
@@ -601,6 +605,72 @@ class ProfilesApp(App):
         data["note"] = text
         self.badge.save(data)
 
+    # ---- a backup of everything ------------------------------------------
+
+    def backup_page(self):
+        rows = [Row("Back up now", self.back_up, colour=GREEN)]
+        there = Backup(self.installer).there()
+        for number in sorted(there, key=lambda n: (n != self.badge.number, n)):
+            rows.append(Row("Restore" if number == self.badge.number else "Restore badge " + number[:6],
+                            lambda f=there[number]: self.open_backup(f), colour=BLUE))
+        return "Backup", rows, "C: choose   F: back"
+
+    def back_up(self):
+        def start(words):
+            if words is not None and len(words) < SHORTEST:
+                raise ValueError("Use %d letters or more" % SHORTEST)
+
+            def steps():
+                yield from Backup(self.installer).make(words)
+                self.note("Backed up to SD card")
+
+            self.start_work(steps(), self.home)
+
+        if not Backup(self.installer).has_wifi():
+            return start(None)
+        self.go(lambda: ("Wi-Fi password", [
+            Row("Encrypt it", lambda: self.ask("Passphrase", "", "", start), colour=GREEN),
+            Row("Leave it out", lambda: start(None), colour=BLUE)], "C: choose   F: back"))
+
+    def open_backup(self, folder):
+        backup = Backup(self.installer)
+        got = backup.read(folder)
+        names = sorted((app["name"].lower(), a) for a, app in got["apps"].items())
+
+        def page():
+            rows = [Row("Everything", lambda: sure("Restore everything?", [a for _, a in names], True), str(len(names)), GREEN),
+                    Row("Settings, profiles", lambda: sure("Restore settings?", [], True), colour=BLUE)]
+            return "Restore", rows + [Row(got["apps"][a]["name"], lambda a=a: sure("Restore this app?", [a], False),
+                                          got["apps"][a]["version"]) for _, a in names], "C: choose   F: back"
+
+        def sure(title, apps, settings):
+            self.sure(title, "Newer files are lost", lambda: password(apps, settings))
+
+        def password(apps, settings):
+            if not settings or not got["wifi"]:
+                return start(apps, settings, None)
+            self.go(lambda: ("Wi-Fi is encrypted", [
+                Row("Type passphrase", lambda: self.ask("Passphrase", "", "", lambda w: start(apps, settings, w)), colour=GREEN),
+                Row("Leave Wi-Fi as it is", lambda: start(apps, settings, None), colour=BLUE)], "C: choose   F: back"))
+
+        def start(apps, settings, words):
+            def steps():
+                wifi = None
+                if words is not None:
+                    wifi = yield from backup.open_wifi(got, words)
+                for a in apps:
+                    self.installer.about, self.done = got["apps"][a]["name"], 0
+                    if (yield from backup.put_app(folder, got, a)) and self.badge.places()[a][0] == "apps":
+                        self.restart = True
+                self.installer.about = ""
+                if settings and (yield from backup.put_settings(got, wifi)):
+                    self.restart = True
+                self.note("Restored")
+
+            self.start_work(steps(), self.home)
+
+        self.go(page)
+
     def half_put(self):
         """The power went as a new copy took its place."""
         i = self.installer
@@ -691,7 +761,7 @@ class ProfilesApp(App):
         self.switching = then is None
         self.work, self.then, self.restart = steps, then, restart
         self.done, self.total, self.shown, self.about = 0, total, False, ""
-        self.installer.doing = "Starting"
+        self.installer.doing, self.installer.about = "Starting", ""
 
     def stopped(self, why):
         """It didn't get to the end. Some apps may have been updated before that."""
@@ -740,7 +810,7 @@ class ProfilesApp(App):
         elif self.work:
             self.words(ctx, "Applying..." if self.switching else self.installer.doing, -20, 24 if self.switching else 20, WHITE)
             if not self.switching:
-                self.words(ctx, self.about, -50, 16, BLUE, 180)
+                self.words(ctx, self.about or self.installer.about, -50, 16, BLUE, 180)
                 if self.done:
                     self.words(ctx, "%d KB" % (self.done // 1024), 8, 16, BLUE)
                 if self.installer.sure:
