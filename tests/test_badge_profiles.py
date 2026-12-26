@@ -111,7 +111,26 @@ class Event:
 
 
 class App:
+    """The names that the firmware's App has. Its scheduler calls run(), which calls update()."""
     gone = False
+
+    def __init__(self):
+        self.overlays = []
+
+    def run(self, render_update):
+        pass
+
+    def draw_overlays(self, ctx):
+        pass
+
+    def background_task(self):
+        pass
+
+    def background_update(self, delta):
+        pass
+
+    def terminate(self, restore_pattern=False):
+        pass
 
     def minimise(self):
         self.gone = True
@@ -1350,6 +1369,54 @@ def opened(b):
     wait(a, 700)
     drawn(a)
     return a
+
+
+def test_the_firmware_can_run_it():
+    """0.3.0 had a run() of its own, so it stopped as soon as it was opened on a badge."""
+    for name in ("run", "draw_overlays", "background_task", "background_update", "terminate", "minimise"):
+        assert getattr(app_module.ProfilesApp, name) is getattr(App, name), name
+    assert opened(fresh()).overlays == []
+
+
+def test_a_slow_badge():
+    """A page that takes seconds to make isn't the app having been away, nor a held C another press."""
+    b = fresh()
+    a = opened(b)
+    made, real = [], b.load
+
+    def load():
+        made.append(1)
+        clock.now += 3500
+        return real()
+
+    b.load = load
+    a.home()
+    n = len(made)
+    for _ in range(5):
+        a.update(50)
+        clock.now += 50
+    assert len(made) == n, "it makes the page again and again"
+    wait(a, 700)
+    places = b.places
+
+    def slow():
+        clock.now += 3500
+        return places()
+
+    b.places = slow
+    b.load = real
+    while a.rows[a.picked].text != "Load, unload apps":
+        tap(a, "DOWN")
+    a._down(Event(TYPES["CONFIRM"]))
+    page = a.title
+    assert page != "Badge Profiles"
+    was = [r.right for r in a.rows]
+    for _ in range(10):  # the badge goes on sending it while it is held
+        a._down(Event(TYPES["CONFIRM"]))
+        a.update(50)
+        clock.now += 50
+    assert (a.title, [r.right for r in a.rows]) == (page, was)
+    a._up(Event(TYPES["CONFIRM"]))
 
 
 def test_the_pages():

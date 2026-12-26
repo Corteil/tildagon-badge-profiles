@@ -22,6 +22,16 @@ def is_folder(path):
     return bool(os.stat(path)[0] & 0x4000)
 
 
+def inside(path):
+    """[(name, whether it is a folder, size)]. A stat of each would take the badge a tenth of a second."""
+    if hasattr(os, "ilistdir"):
+        # Not every kind of disk gives the size
+        return [(e[0], bool(e[1] & 0x4000), e[3] if len(e) > 3 else os.stat(path + "/" + e[0])[6])
+                for e in os.ilistdir(path or "/")]
+    got = [(n, os.stat(path + "/" + n)) for n in os.listdir(path or "/")]
+    return [(n, bool(s[0] & 0x4000), s[6]) for n, s in got]
+
+
 def make(path):
     if not exists(path):
         os.mkdir(path)
@@ -30,7 +40,7 @@ def make(path):
 def folders(path):
     if not exists(path):
         return []
-    return sorted(n for n in os.listdir(path) if n[0] != "." and n != "__pycache__" and is_folder(path + "/" + n))
+    return sorted(n for n, folder, _ in inside(path) if folder and n[0] != "." and n != "__pycache__")
 
 
 def read(path, otherwise=None):
@@ -67,13 +77,11 @@ def remove(path):
 def size(path, block):
     """(bytes of the files, room they take on a disk with blocks that big)"""
     total, room = 0, 2 * block  # LittleFS takes two blocks for a folder
-    for n in os.listdir(path):
-        p = path + "/" + n
-        s = os.stat(p)
-        if s[0] & 0x4000:
-            a, b = size(p, block)
+    for n, folder, there in inside(path):
+        if folder:
+            a, b = size(path + "/" + n, block)
         else:
-            a, b = s[6], -(-s[6] // block) * block
+            a, b = there, -(-there // block) * block
         total += a
         room += b
     return total, room
@@ -88,13 +96,9 @@ def disk(path):
 def folders_in(path, skip=()):
     """How many folders are in path, at any depth. skip: other disks, that only show up there."""
     n = 0
-    if hasattr(os, "ilistdir"):  # much quicker than a stat of every file
-        inside = [e[0] for e in os.ilistdir(path or "/") if e[1] & 0x4000]
-    else:
-        inside = [e for e in os.listdir(path or "/") if is_folder(path + "/" + e)]
-    for name in inside:
+    for name, folder, _ in inside(path):
         p = path + "/" + name
-        if p not in skip:
+        if folder and p not in skip:
             n += 1 + folders_in(p, skip)
     return n
 
@@ -135,11 +139,11 @@ def crc(path):
 
 def walk(path, under=""):
     """Every file in a folder, as paths from there. A folder with nothing in it is "its/path/"."""
-    names = [n for n in sorted(os.listdir(path)) if n != "__pycache__"]
+    names = sorted(e for e in inside(path) if e[0] != "__pycache__")
     if under and not names:
         yield under
-    for n in names:
-        if is_folder(path + "/" + n):
+    for n, folder, _ in names:
+        if folder:
             yield from walk(path + "/" + n, under + n + "/")
         else:
             yield under + n

@@ -82,7 +82,7 @@ class ProfilesApp(App):
             self.paused, self.down = now, {}
             if not self.dialog and not self.work:
                 self.home()
-        self.updated = now
+        self.updated = now = time.ticks_ms()  # it may have been slow, which isn't being away
         if self.dialog and self.dialog._result is not None:
             text, self.dialog = self.dialog._result, None
             self.paused = now  # the button that ended it may still be down
@@ -138,12 +138,18 @@ class ProfilesApp(App):
 
     def attempt(self, do):
         """Do it; if it goes wrong say so, as an error from here would stop the app."""
+        start = time.ticks_ms()
         try:
             do()
         except Twice as e:
             self.twice(e)
         except WRONG as e:
             self.error = str(e) or type(e).__name__
+        finally:
+            now = time.ticks_ms()
+            if time.ticks_diff(now, start) > GAP:
+                self.paused = now  # a button held all that time isn't pressed again
+            self.updated = now
 
     # ---- moving round the pages ------------------------------------------
 
@@ -350,7 +356,7 @@ class ProfilesApp(App):
             data = yield from fetch(get, INDEX)
             self.store = index(data, i.wanted())
 
-        self.run(steps(), lambda: self.go(self.store_page))
+        self.start_work(steps(), lambda: self.go(self.store_page))
         self.installer.doing = "Connecting to Wi-Fi"
 
     def store_page(self):
@@ -397,7 +403,7 @@ class ProfilesApp(App):
             self.note("%d file%s put aside" % (i.aside, "" if i.aside == 1 else "s") if i.aside else "Installed")
 
         def go():
-            self.run(steps(), self.home)
+            self.start_work(steps(), self.home)
 
         if lost:
             return self.go(lambda: ("Its card isn't in", [Row("Install anyway", go, colour=AMBER)],
@@ -415,7 +421,7 @@ class ProfilesApp(App):
             self.restart = loaded
             self.note("Deleted" + (", your files kept" if i.kept(folder) else ""))
 
-        self.run(steps(), self.home)
+        self.start_work(steps(), self.home)
 
     def note(self, text):
         """Something to say once the badge has restarted."""
@@ -430,7 +436,7 @@ class ProfilesApp(App):
 
         def finish():
             i.sure = False
-            self.run(i.finish(), self.home, job["place"] == "apps")
+            self.start_work(i.finish(), self.home, job["place"] == "apps")
 
         def without():
             i.without_card()
@@ -507,9 +513,9 @@ class ProfilesApp(App):
         return bool(switch["values"]) or any("apps" in m for m in switch["moves"])
 
     def set_to_work(self, total):
-        self.run(self.badge.steps(), None, self.touches(self.badge.cut_short()), total)
+        self.start_work(self.badge.steps(), None, self.touches(self.badge.cut_short()), total)
 
-    def run(self, steps, then, restart=False, total=0):
+    def start_work(self, steps, then, restart=False, total=0):
         self.switching = then is None
         self.work, self.then, self.restart = steps, then, restart
         self.done, self.total, self.shown, self.about = 0, total, False, ""
