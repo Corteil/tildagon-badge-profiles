@@ -616,7 +616,7 @@ class ProfilesApp(App):
     # ---- a backup of everything ------------------------------------------
 
     def backup_page(self):
-        rows = [Row("Back up now", self.back_up, colour=GREEN)]
+        rows = [Row("Start back up", self.back_up, colour=GREEN)]
         there = Backup(self.installer).there()
         for number in sorted(there, key=lambda n: (n != self.badge.number, n)):
             rows.append(Row("Restore" if number == self.badge.number else "Restore badge " + number[:6],

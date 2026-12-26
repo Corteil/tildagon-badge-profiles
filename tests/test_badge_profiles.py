@@ -1554,8 +1554,8 @@ def backup_pages():
         assert False
 
     choose(a, "Backup")
-    assert [r.text for r in a.rows] == ["Back up now"]
-    choose(a, "Back up now")
+    assert [r.text for r in a.rows] == ["Start back up"]
+    choose(a, "Start back up")
     drawn(a)
     choose(a, "Encrypt it")
     typed(a, "short")
@@ -1569,7 +1569,7 @@ def backup_pages():
     put(ROOT + "/apps/serial_link/files/mine.txt", "newer")
     os.rename(card + "/badge_profiles/backups/0102-1", card + "/badge_profiles/backups/abcdef99-3")
     choose(a, "Backup")
-    assert [r.text for r in a.rows] == ["Back up now", "Restore badge abcdef"]
+    assert [r.text for r in a.rows] == ["Start back up", "Restore badge abcdef"]
     choose(a, "Restore badge abcdef")
     drawn(a)
     assert [r.text for r in a.rows][:3] == ["Everything", "Settings, profiles", "ace commander"]
