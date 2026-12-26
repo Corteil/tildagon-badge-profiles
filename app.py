@@ -124,7 +124,7 @@ class ProfilesApp(App):
         self.restart = self.shown = False
         self.done = self.total = 0  # bytes to copy
         self.keys = False      # whether a key of a keyboard has been pressed
-        self.down = {}         # C and F while down: when the badge last sent it. It repeats a held button
+        self.down = {}         # buttons that are down: when the badge last sent it. It repeats a held one
         self.updated = self.paused = time.ticks_add(time.ticks_ms(), -2 * GAP)
         eventbus.on(ButtonDownEvent, self._down, self)
         eventbus.on(ButtonUpEvent, self._up, self)
@@ -149,35 +149,43 @@ class ProfilesApp(App):
             self.updated = time.ticks_ms()  # it may have been slow
         return True
 
-    def _repeated(self, name):
+    def _repeated(self, key):
+        """Whether a button is still down from before. Each has its own time: the badge can miss that one
+        was let go, and then repeats it for ever, which mustn't stop the others."""
         now = time.ticks_ms()
-        if time.ticks_diff(now, self.updated) > GAP or time.ticks_diff(now, self.paused) < PAUSE:
+        if time.ticks_diff(now, self.updated) > GAP:
             self.paused = now
+        last, wait = self.down.get(key, (None, 0))
+        if last is not None and time.ticks_diff(now, last) < wait:
+            self.down[key] = now, wait
             return True
-        last = self.down.get(name)
-        self.down[name] = now
-        return last is not None and time.ticks_diff(now, last) < HELD
+        early = time.ticks_diff(now, self.paused) < PAUSE
+        self.down[key] = now, PAUSE if early else HELD
+        return early
 
     def _up(self, event):
-        for name in ("CANCEL", "CONFIRM"):
-            if BUTTON_TYPES[name] in event.button:
-                self.down.pop(name, None)
+        self.down.pop(event.button.name, None)
 
     def _down(self, event):
-        if event.button.find_parent_in_group("Keyboard") is not None:
-            self.keys = True
+        key = event.button.name
         for name in ("CANCEL", "CONFIRM", "UP", "DOWN"):
             if BUTTON_TYPES[name] in event.button:
                 break
         else:
             name = None
+        if event.button.find_parent_in_group("Keyboard") is not None:
+            self.keys = True
+            if not self.dialog and not name:
+                name = {"C": "CONFIRM", "F": "CANCEL"}.get(key)  # as the screen says
         if self.dialog:
-            if isinstance(self.dialog, Typing) and not (name in ("CANCEL", "CONFIRM") and self._repeated(name)):
+            # Not the button or key that opened it, while that is held
+            if isinstance(self.dialog, Typing) and not (
+                    (name in ("CANCEL", "CONFIRM") or key in self.down) and self._repeated(key)):
                 self.dialog.key(event.button)
             return
         if not name:
             return
-        if self.work and name == "CANCEL" and not self.switching and self.installer.sure and not self._repeated(name):
+        if self.work and name == "CANCEL" and not self.switching and self.installer.sure and not self._repeated(key):
             self.work.close()
             self.work = None
             self.stopped("Stopped")
@@ -187,7 +195,7 @@ class ProfilesApp(App):
         if name in ("UP", "DOWN"):
             if self.rows:
                 self.picked = (self.picked + (1 if name == "DOWN" else -1)) % len(self.rows)
-        elif self._repeated(name):
+        elif self._repeated(key):
             return
         elif name == "CANCEL":
             self.error = self.said = ""
@@ -649,7 +657,7 @@ class ProfilesApp(App):
         def password(apps, settings):
             if not settings or not got["wifi"]:
                 return start(apps, settings, None)
-            self.go(lambda: ("Wi-Fi is encrypted", [
+            self.go(lambda: ("Wi-Fi password", [
                 Row("Type passphrase", lambda: self.ask("Passphrase", "", "", lambda w: start(apps, settings, w)), colour=GREEN),
                 Row("Leave Wi-Fi as it is", lambda: start(apps, settings, None), colour=BLUE)], "C: choose   F: back"))
 

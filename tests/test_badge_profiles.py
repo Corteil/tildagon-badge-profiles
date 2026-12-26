@@ -2270,6 +2270,59 @@ def test_a_held_c_and_f():
     assert not a.gone and a.title == "Apps"  # one page back, not two
 
 
+def test_a_button_that_was_never_let_go():
+    """The badge can miss that, and then repeats the button for ever."""
+    b = fresh()
+    insert()
+    for stuck, other in (("C", "F"), ("JOYFIRE", "C")):
+        a = opened(b)
+        choose(a, "Backup")
+        wait(a, 1000)
+        a.go(lambda: ("Page", [app_module.Row("Go", lambda: a.go(lambda: ("Next", [], "")))], ""))
+        a.paused = clock.now  # as after typing, or something slow
+        held = Event(Button(stuck, "Board", TYPES["CONFIRM"]))
+
+        def repeat(n):
+            for _ in range(n):
+                wait(a, 250)
+                a._down(held)
+
+        a._down(held)
+        repeat(9)
+        assert a.title == "Page"  # it isn't pressed again and again
+        e = Event(Button(other, "Board", TYPES["CANCEL" if other == "F" else "CONFIRM"]))
+        a._down(e)
+        a._up(e)
+        assert a.title == ("Backup" if other == "F" else "Next"), a.title
+        repeat(9)
+        a._up(held)  # pressed again and let go, which works
+        assert not a.down
+
+
+def test_c_and_f_on_a_keyboard():
+    a = opened(fresh())
+    insert()
+    a = opened(a.badge)
+    while a.rows[a.picked].text != "Backup":
+        keys(a, "DOWN")
+    keys(a, "C")
+    assert a.title == "Backup"
+    keys(a, "F")
+    assert a.title == "Badge Profiles" and not a.gone
+    # The key that opens the typing isn't typed, however long it is held; after that it is a letter
+    while a.rows[a.picked].text != "New profile":
+        keys(a, "DOWN")
+    c = Event(Button("C", "Keyboard"))
+    a._down(c)
+    for _ in range(9):
+        wait(a, 300)
+        a._down(c)
+    assert isinstance(a.dialog, app_module.Typing) and a.dialog.text == ""
+    a._up(c)
+    keys(a, "C", "C", "F")
+    assert a.dialog.text == "ccf"
+
+
 class KeyboardApp:
     """The Keyboard Hexpansion's."""
 
