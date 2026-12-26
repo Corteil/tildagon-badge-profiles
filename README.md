@@ -3,8 +3,8 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.3.0, all three stages of [the plan](PLAN.md). Tested on a computer only, not yet on a badge.** Try it first with apps
-you can afford to lose.
+**Status: 0.3.1, all three stages of [the plan](PLAN.md). Tested on one 2026 badge with custom firmware, not yet on the
+badge's ordinary firmware.** Try it first with apps you can afford to lose.
 
 ## Install
 
@@ -20,25 +20,32 @@ mpremote reset
 
 Up and down pick a line, C chooses it, F goes back.
 
-- **Save as a new one**: the badge as it is now. With no name typed it is "Profile 1" and so on.
-- **A profile**: switch to it, pick its apps, save over it, rename or delete it. Deleting one deletes no app.
-- **Load, unload apps**: without a profile.
-- **Update, delete apps**: from the app store, over Wi-Fi. See below.
-- **Put it back**: as the badge was before the last switch.
-- **Unload to**: the SD card, if one is in, or always the badge.
-- **Unloaded to card**: move the unloaded apps that are on the badge to the card, which frees their space.
+- **New profile**: the badge as it is now. With no name typed it is "Profile 1" and so on.
+  With a keyboard, such as the Keyboard Hexpansion or one on USB, you type the name; without, you pick its letters.
+- **A profile** has these:
+  - **Activate**: change the badge to it.
+  - **Choose apps**: which apps it loads.
+  - **Wi-Fi** and **App settings**: whether it keeps those too. See below.
+  - **Overwrite**: replace it with the badge's current setup.
+  - **Rename** and **Delete profile**. Deleting a profile doesn't delete any apps.
+- **Apps**: what you can do without a profile:
+  - **Load or unload**: choose which apps are loaded.
+  - **Update apps** and **Delete apps**: for apps from the app store, over Wi-Fi. See below.
+  - **Unload to**: the SD card, if one is in, or always the badge.
+  - **Move to SD card**: moves unloaded apps from the badge to the card, to free up space.
+- **Undo last change**: puts the badge back as it was before.
 
 You see what will change before it does. Then the badge restarts, so that nothing of an unloaded app stays running.
 Moving unloaded apps to the card needs no restart.
 
-"changed" beside a profile means that its apps are not the ones loaded now.
+Beside a profile, "in use" means the badge is set to it. "changed" means it was, but different apps are loaded now.
 
 ## What a profile keeps
 
 - Always: which apps are loaded, and the badge's name, LED pattern and brightness, background, boot animation and time zone
 - **Wi-Fi**, if you switch that on for the profile. The password is then in `/badge_profiles/profiles.json` as plain text,
   as it already is in the badge's own `/settings.json`.
-- **Apps' settings**, if you switch that on: what apps keep in the badge's settings, as they are at that moment. Switching
+- **App settings**, if you switch that on: what apps keep in the badge's settings, as they are at that moment. Switching
   to the profile sets them back to that, high scores included.
 
 ## Where things go
@@ -66,14 +73,14 @@ If you uninstall this app, load your apps again first, or move them back to `/ap
 
 ## Updating, deleting and reinstalling
 
-**Update, delete apps** asks the app store about each of your apps that came from it, loaded or not. Update one or all of
-them, install one again, or delete one. F stops it at any time until the new copy goes in.
+**Update apps** and **Delete apps**, under **Apps**, ask the app store about each of your apps that came from it, loaded or not.
+Update one or all of them, or reinstall one, even one you deleted. F stops it at any time until the new copy goes in.
 
 - **An update** is downloaded, checked and built beside the old copy, with your files in it, and then takes its place. If
   anything goes wrong before that, nothing has changed. It needs room on the badge for both copies for a moment, even for an
   app on a card.
 - **Deleting** an app keeps your files, on the SD card if one is in, else on the badge. Install the app again from here and
-  they go back in. The app store itself doesn't know about them; if you use that, "Install again" here puts them back.
+  they go back in. The app store itself doesn't know about them; if you use that, "Reinstall" here puts them back.
 
 Which files are yours? Each app installed from here has a list of the files it came with. Any file that is new or changed
 since then is yours, and it stays. Code that you changed gives way to the new code, and yours goes to
@@ -82,7 +89,7 @@ since then is yours, and it stays. Code that you changed gives way to the new co
 The app store leaves no list. If its version is the one you have, the store's copy does as well. If not, nobody can tell who
 changed a file that differs from the new one: the new one is used, and the old one goes to `aside` unless it is code. So
 settings that an app keeps in a file it came with can go back to the start at the first update. You are told how many files
-were put aside.
+were set aside.
 
 Not covered: apps copied to the badge by hand under another name, backgrounds and patterns, and Badge Profiles itself. Like
 the badge's own app store, the download doesn't check the server's certificate.

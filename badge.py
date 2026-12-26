@@ -14,7 +14,7 @@ partly copied or partly deleted, and the whole one is on the badge.
 import json
 import os
 
-from .files import copy, disk, exists, folders, make, read, remove, same, size, write
+from .files import copy, disk, exists, folders, folders_in, make, read, remove, same, size, write
 
 VERSION = 1
 SPARE_ROOM = 65536  # bytes to leave free on the badge
@@ -40,14 +40,39 @@ def on_card(place):
 
 
 class Badge:
-    def __init__(self, settings, me, root="", cards=lambda: (), number="badge"):
+    def __init__(self, settings, me, root="", cards=lambda: (), number="badge", mounts=lambda: ()):
         self.settings = settings  # the firmware's module
         self.me = me              # this app's folder, which stays where it is
         self.cards = cards        # gives the paths of the cards that are in
+        self.mounts = mounts      # gives the paths of every disk
+        self.twice = None         # whether free space counts each folder twice, once that is known
         self.number = number      # this badge's own, for its files on a card
         self.root = root
         self.apps, self.off, self.home = root + "/apps", root + "/apps_off", root + "/badge_profiles"
         self.set_file = root + "/settings.json"
+
+    # ---- the badge's free space ------------------------------------------
+
+    def uncounted(self, block):
+        """Bytes that are free on the badge though os.statvfs says they are not.
+
+        A folder takes two blocks of LittleFS, but MicroPython's statvfs counts them twice, so a badge
+        with 48 folders seems to have 384 KB less than it has. An empty folder shows whether it does.
+        """
+        path = self.root + "/badge_profiles.try"
+        if self.twice is None:
+            try:
+                if exists(path):  # the power went the last time
+                    os.rmdir(path)
+                free = os.statvfs(self.root or "/")[3]
+                os.mkdir(path)
+                try:
+                    self.twice = free - os.statvfs(self.root or "/")[3] == 4
+                finally:
+                    os.rmdir(path)
+            except OSError:  # no room even for that
+                return 0
+        return 2 * block * folders_in(self.root, self.mounts()) if self.twice else 0
 
     # ---- cards -----------------------------------------------------------
 
@@ -84,7 +109,7 @@ class Badge:
             return self.off
         path = self.cards_in().get(place)
         if path is None:
-            raise ValueError("Put the SD card back in")
+            raise ValueError("Reinsert the SD card")
         return path + "/badge_profiles/apps"
 
     def busy(self, place):
@@ -166,7 +191,7 @@ class Badge:
         if not isinstance(got, dict) or "profiles" not in got:
             raise ValueError("profiles.json is damaged")
         if got.get("version") != VERSION:
-            raise ValueError("Profiles are from a newer app")
+            raise ValueError("Made by a newer version")
         return got
 
     def save(self, data):
@@ -230,7 +255,7 @@ class Badge:
         places, data = self.places(), self.load()
         to = self.a_card()
         if not to:
-            raise ValueError("No SD card is in")
+            raise ValueError("No SD card inserted")
         move = [a for a in sorted(places) if places[a][0] == "off"]
         for a in move:
             if len(places[a]) > 1:
@@ -266,8 +291,10 @@ class Badge:
                 needed += size(self.path(a) + "/" + folder, block)[1]
         for place, room in card.items():
             if room > disk(self.path(place)[:-20])[1]:
-                raise ValueError("Not enough room on the card")
+                raise ValueError("Not enough space on card")
         short = needed - freed + SPARE_ROOM - free
+        if needed and short > 0:
+            short -= self.uncounted(block)
         if needed and short > 0:
             raise ValueError("Badge needs %d KB more" % (short // 1024 + 1))
 
@@ -317,7 +344,7 @@ class Badge:
                 # It can be undone without the card if nothing is only there
                 if on_card(b):
                     if not exists(self.path(a) + "/" + folder):
-                        raise ValueError("Put the SD card back in")
+                        raise ValueError("Reinsert the SD card")
                 elif exists(self.path(b) + "/" + folder):
                     moves.append([folder, b, "off"])
                 continue

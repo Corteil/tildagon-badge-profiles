@@ -14,7 +14,7 @@ whose a file is if it is in both and differs: the new one is used and the old on
 import json
 import os
 
-from .badge import SPARE_ROOM, Twice, on_card
+from .badge import Twice, on_card
 from .files import copy, copy_file, crc, disk, exists, folder_for, make, read, remove, size, walk, write
 from .store import fetch, look, members, newer
 
@@ -124,7 +124,7 @@ class Installer:
     def sort(self, sources, new):
         """({path: where it is} to keep, [(where, path)] to put aside, [path] of the release to put aside)"""
         keep, aside, beaten = {}, [], []
-        self.doing = "Sorting out files"
+        self.doing = "Checking files"
         for at, was in sources:
             for p in walk(at):
                 if p[-1] == "/":  # an empty folder
@@ -145,6 +145,8 @@ class Installer:
         """Whether files of these sizes fit on the disk that path is on."""
         block, free = disk(path or "/")
         need = sum(-(-n // block) * block for n in sizes) + 2 * block * 4 + extra
+        if need > free and path == self.badge.root:
+            free += self.badge.uncounted(block)
         if need > free:
             raise ValueError("%s needs %d KB more" % (
                 "Badge" if path == self.badge.root else "Card", (need - free) // 1024 + 1))
@@ -152,7 +154,7 @@ class Installer:
     def put_aside(self, folder, aside, beaten=(), data=None):
         if not (aside or beaten):
             return
-        self.doing = "Putting aside"
+        self.doing = "Setting files aside"
         home = self.home_of(self.badge.a_card() or "off")
         make(home)
         make(home + "/aside")
@@ -205,7 +207,7 @@ class Installer:
         remove(self.new)
         sizes = [n for n, _ in new.values()] + [os.stat(at + "/" + p)[6] for p, at in keep.items() if p[-1] != "/"]
         also = [] if b.a_card() else [os.stat(at + "/" + p)[6] for at, p in aside] + [new[p][0] for p in beaten]
-        self.room(sizes + also + [4096] * 3, b.root, SPARE_ROOM)
+        self.room(sizes + also + [4096] * 3, b.root, LITTLE_ROOM)  # the old copy's room comes back after it
         yield from self.put_aside(folder, aside, beaten, data)
         self.doing = "Installing"
         make(b.home)
@@ -222,7 +224,7 @@ class Installer:
                     f.write(piece)
                     yield len(piece)
             if crc(to + "/" + p) != new[p][1]:
-                raise OSError("%s was not written well" % p)
+                raise OSError("%s: write failed" % p)
         for p, at in keep.items():
             folder_for(to, p)
             if p[-1] != "/":

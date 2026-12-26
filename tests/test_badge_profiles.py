@@ -98,11 +98,14 @@ class Settings:
 # ---- the badge -----------------------------------------------------------
 
 class Button:
-    def __init__(self, name):
-        self.name = name
+    def __init__(self, name, group="System", parent=None):
+        self.name, self.group, self.parent = name, group, parent
 
     def __contains__(self, other):
-        return other is self
+        return other is self or self.parent is not None and other in self.parent
+
+    def find_parent_in_group(self, group):
+        return self if self.group == group else self.parent and self.parent.find_parent_in_group(group)
 
 
 class Event:
@@ -111,7 +114,26 @@ class Event:
 
 
 class App:
+    """The names that the firmware's App has. Its scheduler calls run(), which calls update()."""
     gone = False
+
+    def __init__(self):
+        self.overlays = []
+
+    def run(self, render_update):
+        pass
+
+    def draw_overlays(self, ctx):
+        pass
+
+    def background_task(self):
+        pass
+
+    def background_update(self, delta):
+        pass
+
+    def terminate(self, restore_pattern=False):
+        pass
 
     def minimise(self):
         self.gone = True
@@ -157,6 +179,9 @@ module("events")
 module("events.input", BUTTON_TYPES=TYPES, ButtonDownEvent=1, ButtonUpEvent=2)
 module("system")
 module("system.eventbus", eventbus=bus)
+scheduler = Module()
+scheduler.apps = []
+module("system.scheduler", scheduler=scheduler)
 package = module("badge_profiles")
 package.__path__ = [HERE + "/.."] if sys.implementation.name != "micropython" else HERE + "/.."
 from badge_profiles import app as app_module, badge as badge_module, files, installer as installer_module, store
@@ -402,6 +427,41 @@ def test_room():
         badge_module.disk = real
 
 
+def test_free_space():
+    """Folders that statvfs counts twice are not a reason to refuse. Only on MicroPython, with LittleFS."""
+    try:
+        import vfs
+        vfs.VfsLfs2
+    except (ImportError, AttributeError):
+        return
+    bench = Bench(vfs, False)
+    b = bench.on()
+    try:
+        block, free = files.disk(bench.ROOT)
+        assert b.uncounted(block) == 0  # nothing there yet
+        for n in range(10):
+            put("%s/apps/a%d/inner/app.py" % (bench.ROOT, n), "x")
+        block, free = files.disk(bench.ROOT)
+        assert b.twice and b.uncounted(block) == 21 * 2 * block, b.uncounted(block)
+        assert os.listdir(bench.ROOT) == ["apps"]
+        # Another disk's folders are not the badge's
+        b.mounts = lambda: ["/", bench.ROOT + "/apps/a1"]
+        assert b.uncounted(block) == 19 * 2 * block
+        b.mounts = lambda: ["/"]
+        # What there is room for in truth
+        true, wrote = (free + b.uncounted(block)) // block, 0
+        try:
+            with open(bench.ROOT + "/fill", "wb") as f:
+                while True:
+                    f.write(bytes(block))
+                    wrote += 1
+        except OSError:
+            pass
+        assert free // block < true - 40 and true - 3 <= wrote <= true, (free // block, true, wrote)
+    finally:
+        bench.off()
+
+
 def test_a_copy_that_goes_wrong():
     b = fresh()
     card = insert()
@@ -412,7 +472,7 @@ def test_a_copy_that_goes_wrong():
         b.finish()
         assert False
     except OSError as e:
-        assert "not copied well" in str(e)
+        assert "copy failed" in str(e)
     finally:
         files.same_file = real
     assert b.loaded() == sorted(APPS)  # still there, all of them
@@ -439,7 +499,7 @@ def test_the_card_is_pulled_out():
                 do()
                 assert False, after
             except ValueError as e:
-                assert "card back in" in str(e)
+                assert "Reinsert" in str(e)
         if whole_so_far == 3:  # nothing is only on the card: it can be undone without
             b.undo()
             b.finish()
@@ -491,32 +551,37 @@ def test_twice_with_a_card():
 def test_the_pages_with_a_card():
     b = fresh()
     a = opened(b)
+    choose(a, "Apps")
     assert (a.rows[-1].text, a.rows[-1].right) == ("Unload to", "badge, no card")
-    choose(a, "Load, unload apps")
+    from_apps(a, "Load or unload")
     choose(a, "serial link")
-    choose(a, "Do it")
-    choose(a, "Do it and restart")
+    choose(a, "Save")
+    choose(a, "Apply and restart")
     wait(a, 50)
     insert()
     a = opened(b)
-    assert [(r.text, r.right) for r in a.rows[-2:]] == [("Unload to", "SD card"), ("Unloaded to card", "")]
+    choose(a, "Apps")
+    assert [(r.text, r.right) for r in a.rows[-2:]] == [("Unload to", "SD card"), ("Move to SD card", "")]
     del resets[:]
-    choose(a, "Unloaded to card")
+    choose(a, "Move to SD card")
     assert a.rows[1].right == "to card"
-    choose(a, "Do it")
+    choose(a, "Apply")
     assert "The badge will restart" not in drawn(a)
     wait(a, 50)
-    assert not resets and a.said == "Done" and a.rows[-1].text == "Unload to"
+    assert not resets and a.said == "Done" and a.title == "Badge Profiles"
+    choose(a, "Apps")
+    assert a.rows[-1].text == "Unload to"  # nothing left on the badge to move
     choose(a, "Unload to")
     assert a.rows[-1].right == "badge"
+    tap(a, "CANCEL")
     del card_in[:]
-    choose(a, "Put it back")
-    assert a.title == "Put its card in" and (a.rows[0].text, a.rows[0].right) == ("serial link", "card out")
+    choose(a, "Undo last change")
+    assert a.title == "Insert SD card" and (a.rows[0].text, a.rows[0].right) == ("serial link", "no card")
     tap(a, "CONFIRM", "CANCEL")
     insert()
-    choose(a, "Put it back")
+    choose(a, "Undo last change")
     a.badge.steps = lambda real=b.steps: slowly(real())
-    choose(a, "Do it and restart")
+    choose(a, "Apply and restart")
     wait(a, 100)
     assert [w for w in drawn(a) if w.startswith("Copied")] and not resets
     for _ in range(40):
@@ -671,11 +736,11 @@ def test_what_the_store_sends():
     assert sorted(len(p) for p in got) == [6, 125, 230] and got["app.py"] == [1, binascii.crc32(b"x")]
     for wrong in (data[:-600], data[:-1], data[:400], data[:900] + b"?" + data[901:], b"<html>", b""):
         fails((store.look(w, "a" * 40) for w in (wrong,)), "damaged")
-    fails((store.look(w, "b" * 40) for w in (data,)), "another release")
+    fails((store.look(w, "b" * 40) for w in (data,)), "Wrong version")
     assert store.look(data, "v1.0") == got  # from Codeberg: a tag, not a commit
     for path in ("../evil.py", "a/../../b", "/etc", "./app.py"):
         fails((store.look(w, "a" * 40) for w in (tar_gz("a" * 40, {"app.py": "", path: ""}),)), "damaged")
-    fails((store.look(w, "a" * 40) for w in (tar_gz("a" * 40, {"main.py": ""}),)), "no app")
+    fails((store.look(w, "a" * 40) for w in (tar_gz("a" * 40, {"main.py": ""}),)), "No app")
     fails((store.index(w, []) for w in (b"<html>",)), "damaged")
     background = release("sky", "1", ONE)
     background["manifest"]["app"]["category"] = ["Background"]
@@ -751,7 +816,7 @@ def test_delete_and_reinstall():
         if card:
             was = card_in[:]
             del card_in[:]
-            fails(i.update(GAME, two), "card back in")
+            fails(i.update(GAME, two), "Reinsert")
             assert not files.exists(at)
             through(i.update(GAME, two, True))
             has(at, TWO)
@@ -809,14 +874,14 @@ def test_a_bad_update_changes_nothing():
     del shelf[url]
     fails(i.update(GAME, two), "404")
     shelf[url] = good
-    real, installer_module.disk = installer_module.disk, lambda path: (4096, 90000)
+    real, installer_module.disk = installer_module.disk, lambda path: (4096, 60000)
     try:
         fails(i.update(GAME, two), "Badge needs")
     finally:
         installer_module.disk = real
     real, installer_module.crc = installer_module.crc, lambda path: 1
     try:
-        fails(i.update(GAME, two), "not written well")
+        fails(i.update(GAME, two), "write failed")
     finally:
         installer_module.crc = real
     n = 0
@@ -844,17 +909,45 @@ def test_the_store_pages():
     real, app_module.get = app_module.get, shop
     try:
         online[0] = False
-        choose(a, "Update, delete apps")
+        from_apps(a, "Update apps")
         assert "Connecting to Wi-Fi" in drawn(a) and "F: stop" in drawn(a)
         for _ in range(30):
             wait(a, 50)
         tap(a, "CANCEL")
-        assert not a.work and a.error == "Stopped" and a.title == "Badge Profiles"
-        choose(a, "Update, delete apps")
+        assert not a.work and a.error == "Stopped" and a.title == "Apps"
+        from_apps(a, "Update apps")
         for _ in range(600):
             wait(a, 50)
             drawn(a)
         assert not a.work and a.error == "No Wi-Fi"
+
+        def refuses():
+            raise OSError("Wifi Internal State Error")
+
+        connect, app_module.wifi.connect = app_module.wifi.connect, refuses  # the badge is already trying
+        try:
+            from_apps(a, "Update apps")
+            wait(a, 50)
+            assert a.work and "Connecting to Wi-Fi" in drawn(a)
+            tap(a, "CANCEL")
+            assert not a.work and a.error == "Stopped" and a.title == "Apps"
+            from_apps(a, "Update apps")
+            for _ in range(600):
+                wait(a, 50)
+                drawn(a)
+            assert not a.work and a.error == "No Wi-Fi", a.error
+            from_apps(a, "Update apps")
+            wait(a, 50)
+            online[0] = True  # it gets there by itself
+            for _ in range(20):
+                wait(a, 50)
+                drawn(a)
+            assert "Wi-Fi" not in a.error, a.error
+            if a.work:
+                tap(a, "CANCEL")
+        finally:
+            app_module.wifi.connect = connect
+        a = opened(b)
         online[0] = True
         two, tool = release("game", "1.10", TWO, "b"), release("tool", "1", ONE, "d")
         as_the_store_does(ROOT, release("tool", "0.9", ONE), ONE, "Some_one_tool")
@@ -868,12 +961,12 @@ def test_the_store_pages():
                     return
             assert False
 
-        choose(a, "Update, delete apps")
+        from_apps(a, "Update apps")
         until_done()
         assert a.title == "2 to update" and [(r.text, r.right) for r in a.rows] == [
             ("Update all", "2"), ("game", "update"), ("tool", "update")], a.rows
         choose(a, "game")
-        assert (a.hint, a.rows[0].text, a.rows[0].right) == ("Here: 1.9", "Update to", "1.10")
+        assert (a.hint, a.rows[0].text, a.rows[0].right) == ("Installed: 1.9", "Update to", "1.10")
         tap(a, "CANCEL")
         assert not resets
         choose(a, "Update all")
@@ -882,49 +975,62 @@ def test_the_store_pages():
         until_done()
         assert len(resets) == 1 and b.info(GAME)[1] == "1.10" and b.info("Some_one_tool")[1] == "1"
         a = opened(b)
-        assert a.said == "3 files put aside" and "note" not in b.load(), (a.said, a.error, a.title)
-        choose(a, "Update, delete apps")
+        assert a.said == "3 files set aside" and "note" not in b.load(), (a.said, a.error, a.title)
+        from_apps(a, "Update apps")
         until_done()
         assert a.title == "All up to date"
         choose(a, "game")
-        choose(a, "Delete")
+        assert [r.text for r in a.rows] == ["Reinstall"]
+        tap(a, "CANCEL", "CANCEL")
+        from_apps(a, "Delete apps")
+        until_done()
+        assert a.title == "Delete an app" and [(r.text, r.right) for r in a.rows] == [("game", "1.10"), ("tool", "1")]
+        choose(a, "game")
+        assert a.title == "Delete game?"
+        tap(a, "CANCEL")
+        assert a.title == "Delete an app" and GAME in b.places()
+        choose(a, "game")
         choose(a, "Yes")
         until_done()
         assert len(resets) == 2 and GAME not in b.places()
         a = opened(b)
         assert a.said == "Deleted, your files kept"
-        choose(a, "Update, delete apps")
+        from_apps(a, "Delete apps")
+        until_done()
+        assert [r.text for r in a.rows] == ["tool"]  # it can't be deleted twice
+        tap(a, "CANCEL")
+        from_apps(a, "Update apps")
         until_done()
         choose(a, "game")
-        assert [r.text for r in a.rows] == ["Install it", "Your files are kept"]
-        choose(a, "Install it")
+        assert [r.text for r in a.rows] == ["Install", "Restores your files"]
+        choose(a, "Install")
         until_done()
         assert get(ROOT + "/apps/" + GAME + "/save/me.json") == "mine"
         # One goes well and the next doesn't: the badge still has to restart
         in_store(release("game", "1.11", TWO, "e"), release("tool", "2", ONE, "e"))
         del shelf["https://store/tool-" + "e" * 40]
         a = opened(b)
-        choose(a, "Update, delete apps")
+        from_apps(a, "Update apps")
         until_done()
         choose(a, "Update all")
         n = len(resets)
         until_done()
-        assert a.title == "Some are updated" and "404" in a.error and len(resets) == n
+        assert a.title == "Some apps updated" and "404" in a.error and len(resets) == n
         choose(a, "Restart the badge")
         assert len(resets) == n + 1
         # The power goes as the new one takes its place
         put(b.home + "/new/" + GAME + "/app.py", "newest")
         files.write(b.home + "/put.json", {"folder": GAME, "place": "apps", "kept": None})
         a = opened(b)
-        assert a.title == "Update cut short"
-        choose(a, "Finish it")
+        assert a.title == "Update interrupted"
+        choose(a, "Continue")
         until_done()
         assert get(ROOT + "/apps/" + GAME + "/app.py") == "newest" and len(resets) == n + 2
         # Or on its way to a card that is lost
         put(b.home + "/new/" + GAME + "/app.py", "newer still")
         files.write(b.home + "/put.json", {"folder": GAME, "place": "card:lost", "kept": None})
         a = opened(b)
-        choose(a, "Keep it on the badge")
+        choose(a, "Keep on the badge")
         assert get(ROOT + "/apps_off/" + GAME + "/app.py") == "newer still" and a.title == "Badge Profiles"
     finally:
         app_module.get = real
@@ -1291,6 +1397,11 @@ def tap(a, *names):
 def drawn(a):
     ctx = Ctx()
     a.draw(ctx)
+    if not a.dialog and not a.work and a.title != "Update interrupted":  # which has a folder's name there
+        ctx.font_size = 13
+        assert a.fit(ctx, a.hint, 130) == a.hint, "cut off: " + a.hint
+        ctx.font_size = 14
+        assert a.fit(ctx, a.said, 170) == a.said, "cut off: " + a.said
     return ctx.words
 
 
@@ -1300,6 +1411,13 @@ def choose(a, text):
     while a.picked != rows.index(text):
         tap(a, "DOWN")
     tap(a, "CONFIRM")
+
+
+def from_apps(a, text):
+    """The same in the page of what can be done with the apps."""
+    if a.title == "Badge Profiles":
+        choose(a, "Apps")
+    choose(a, text)
 
 
 def typed(a, text):
@@ -1317,76 +1435,130 @@ def opened(b):
     return a
 
 
+def test_the_firmware_can_run_it():
+    """0.3.0 had a run() of its own, so it stopped as soon as it was opened on a badge."""
+    for name in ("run", "draw_overlays", "background_task", "background_update", "terminate", "minimise"):
+        assert getattr(app_module.ProfilesApp, name) is getattr(App, name), name
+    assert opened(fresh()).overlays == []
+
+
+def test_a_slow_badge():
+    """A page that takes seconds to make isn't the app having been away, nor a held C another press."""
+    b = fresh()
+    a = opened(b)
+    made, real = [], b.load
+
+    def load():
+        made.append(1)
+        clock.now += 3500
+        return real()
+
+    b.load = load
+    a.home()
+    n = len(made)
+    for _ in range(5):
+        a.update(50)
+        clock.now += 50
+    assert len(made) == n, "it makes the page again and again"
+    wait(a, 700)
+    places = b.places
+
+    def slow():
+        clock.now += 3500
+        return places()
+
+    b.places = slow
+    b.load = real
+    choose(a, "Apps")
+    assert a.rows[a.picked].text == "Load or unload"
+    a._down(Event(TYPES["CONFIRM"]))
+    page = a.title
+    assert page not in ("Badge Profiles", "Apps")
+    was = [r.right for r in a.rows]
+    for _ in range(10):  # the badge goes on sending it while it is held
+        a._down(Event(TYPES["CONFIRM"]))
+        a.update(50)
+        clock.now += 50
+    assert (a.title, [r.right for r in a.rows]) == (page, was)
+    a._up(Event(TYPES["CONFIRM"]))
+
+
 def test_the_pages():
     a = opened(fresh())
     del resets[:]
-    assert [r.text for r in a.rows] == ["Save as a new one", "Load, unload apps", "Update, delete apps", "Unload to"]
-    choose(a, "Save as a new one")
+    assert [r.text for r in a.rows] == ["New profile", "Apps"]
+    choose(a, "Apps")
+    assert [r.text for r in a.rows] == ["Load or unload", "Update apps", "Delete apps", "Unload to"]
+    tap(a, "CANCEL")
+    assert a.title == "Badge Profiles" and a.rows[a.picked].text == "Apps"
+    choose(a, "New profile")
     typed(a, "")
-    assert a.said == "Saved" and [(r.text, r.right) for r in a.rows][0] == ("Profile 1", "on")
-    choose(a, "Save as a new one")
+    assert a.said == "Saved" and [(r.text, r.right) for r in a.rows][0] == ("Profile 1", "in use")
+    choose(a, "New profile")
     typed(a, "Work" + "x" * 40)
     choose(a, "Workxxxxxxxxxxxxxx")
     choose(a, "Rename")
     typed(a, "Work")
-    assert [(r.text, r.right) for r in a.rows][:2] == [("Profile 1", ""), ("Work", "on")]
+    assert [(r.text, r.right) for r in a.rows][:2] == [("Profile 1", ""), ("Work", "in use")]
     choose(a, "Work")
-    choose(a, "Its apps")
+    choose(a, "Choose apps")
     assert a.title == "3 of 3 apps" and "me" not in [r.text for r in a.rows]
     choose(a, "ace commander")
     choose(a, "tildagon text")
     choose(a, "Save")
-    assert a.title == "Work" and a.said == "Saved. Switch to use it"
+    assert a.title == "Work" and a.said == "Saved, not applied yet"
     tap(a, "CANCEL")
     assert (a.rows[1].text, a.rows[1].right) == ("Work", "changed")
     choose(a, "Work")
-    choose(a, "Switch to it")
+    choose(a, "Activate")
     assert [(r.text, r.right) for r in a.rows[1:]] == [("ace commander", "unload"), ("tildagon text", "unload")]
     assert not a.badge.cut_short()
     tap(a, "UP", "UP", "UP")
-    choose(a, "Do it and restart")
-    assert not resets and {"Switching...", "The badge will restart"} <= set(drawn(a))
+    choose(a, "Apply and restart")
+    assert not resets and {"Applying...", "The badge will restart"} <= set(drawn(a))
     wait(a, 50)
     assert resets == [1] and a.badge.loaded() == ["serial_link"]
     whole(a.badge, ROOT)
     a = opened(a.badge)
-    assert (a.rows[1].text, a.rows[1].right) == ("Work", "on")
-    choose(a, "Put it back")
-    choose(a, "Do it and restart")
+    assert (a.rows[1].text, a.rows[1].right) == ("Work", "in use")
+    choose(a, "Undo last change")
+    choose(a, "Apply and restart")
     wait(a, 50)
     assert len(resets) == 2 and a.badge.loaded() == sorted(APPS)
     a = opened(a.badge)
-    choose(a, "Load, unload apps")
-    choose(a, "Do it")
-    assert a.said == "Nothing to load or unload"
+    from_apps(a, "Load or unload")
+    choose(a, "Save")
+    assert a.said == "No changes needed"
     choose(a, "serial link")
-    choose(a, "Do it")
+    choose(a, "Save")
     assert [r.text for r in a.rows[1:]] == ["serial link"]
     tap(a, "CANCEL")
     assert a.title == "2 of 3 apps"
+    tap(a, "CANCEL")
+    assert a.title == "Apps"
     tap(a, "CANCEL", "CANCEL")
     assert a.gone and a.badge.loaded() == sorted(APPS)
 
 
 def test_what_else_a_profile_may_keep():
     a = opened(fresh())
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "Work")
     choose(a, "Work")
     choose(a, "Wi-Fi")
-    choose(a, "Apps' settings")
+    choose(a, "App settings")
     p = a.badge.load()["profiles"]["Work"]
     assert p["wifi"]["wifi_password"] == "secret" and p["app_settings"] == {"serial_link_port": 2}
     choose(a, "Wi-Fi")
     a.badge.settings.set("name", "Alex")
-    choose(a, "Save over it")
-    assert a.title == "Save over it?"
+    choose(a, "Overwrite")
+    assert a.title == "Overwrite profile?"
     choose(a, "Yes")
     p = a.badge.load()["profiles"]["Work"]
     assert p["wifi"] is None and p["app_settings"] and p["settings"]["name"] == "Alex" and a.title == "Work"
-    choose(a, "Delete")
+    choose(a, "Delete profile")
     tap(a, "CANCEL")
-    choose(a, "Delete")
+    choose(a, "Delete profile")
     choose(a, "Yes")
     assert a.badge.load()["profiles"] == {} and a.title == "Badge Profiles" and not a.stack
     whole(a.badge, ROOT)
@@ -1395,51 +1567,51 @@ def test_what_else_a_profile_may_keep():
 def test_names():
     a = opened(fresh())
     for name in ("One", "Two"):
-        choose(a, "Save as a new one")
+        choose(a, "New profile")
         typed(a, name)
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "One")
-    assert a.error == "That name is taken"
-    choose(a, "Save as a new one")
+    assert a.error == "Name already taken"
+    choose(a, "New profile")
     typed(a, False)
     assert len(a.badge.load()["profiles"]) == 2 and not a.dialog
     choose(a, "Two")
     choose(a, "Rename")
     typed(a, "One")
-    assert a.error == "That name is taken" and a.title == "Two"
+    assert a.error == "Name already taken" and a.title == "Two"
 
 
 def test_a_missing_app():
     a = opened(fresh())
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "Work")
     wipe(ROOT + "/apps/serial_link")
     os.rmdir(ROOT + "/apps/serial_link")
     choose(a, "Work")
-    choose(a, "Its apps")
-    assert ("serial_link", "gone") in [(r.text, r.right) for r in a.rows]
+    choose(a, "Choose apps")
+    assert ("serial_link", "missing") in [(r.text, r.right) for r in a.rows]
     tap(a, "CANCEL")
-    choose(a, "Switch to it")
-    assert a.said == "1 gone, no other change"
+    choose(a, "Activate")
+    assert a.said == "1 missing, no changes"
     a.badge.settings.set("name", "Alex")
-    choose(a, "Switch to it")
-    assert [(r.text, r.right) for r in a.rows[1:]] == [("serial_link", "gone"), ("name", "set")]
+    choose(a, "Activate")
+    assert [(r.text, r.right) for r in a.rows[1:]] == [("serial_link", "missing"), ("name", "set")]
 
 
 def test_a_switch_that_was_cut_short():
-    for how, want in (("Finish it", ["serial_link"]), ("Undo it", sorted(APPS))):
+    for how, want in (("Continue", ["serial_link"]), ("Undo", sorted(APPS))):
         b = fresh()
         b.begin(flip(b))
         os.mkdir(ROOT + "/apps_off")
         os.rename(ROOT + "/apps/tildagon_text", ROOT + "/apps_off/tildagon_text")  # and the power went
         a = opened(b)
-        assert a.title == "Switch cut short"
+        assert a.title == "Change interrupted"
         del resets[:]
         choose(a, how)
         wait(a, 50)
         assert resets and b.loaded() == want and not b.cut_short()
         whole(b, ROOT)
-        assert json.loads(get(ROOT + "/settings.json"))["name"] == ("Bench" if how == "Finish it" else "Sam")
+        assert json.loads(get(ROOT + "/settings.json"))["name"] == ("Bench" if how == "Continue" else "Sam")
 
 
 def test_cut_short_and_installed_again():
@@ -1449,12 +1621,12 @@ def test_cut_short_and_installed_again():
     os.rename(ROOT + "/apps/tildagon_text", ROOT + "/apps_off/tildagon_text")
     put(ROOT + "/apps/tildagon_text/app.py", "# from the store")
     a = opened(b)
-    choose(a, "Finish it")
+    choose(a, "Continue")
     wait(a, 50)
-    assert a.title == "Here twice: keep" and b.cut_short()
-    choose(a, "Unloaded one")
-    assert a.title == "Switch cut short"
-    choose(a, "Undo it")
+    assert a.title == "Found twice. Keep:" and b.cut_short()
+    choose(a, "Unloaded copy")
+    assert a.title == "Change interrupted"
+    choose(a, "Undo")
     wait(a, 50)
     whole(b, ROOT)
     assert b.loaded() == sorted(APPS)
@@ -1463,25 +1635,25 @@ def test_cut_short_and_installed_again():
 def test_twice_before_a_switch():
     b = fresh()
     a = opened(b)
-    choose(a, "Save as a new one")
+    choose(a, "New profile")
     typed(a, "Work")
     put(ROOT + "/apps_off/serial_link/app.py", "# older")
     a.badge.settings.set("name", "Alex")
-    choose(a, "Load, unload apps")
+    from_apps(a, "Load or unload")
     choose(a, "serial link")
-    choose(a, "Do it")
-    assert a.title == "Here twice: keep"
-    choose(a, "Loaded one")
-    assert a.title == "2 of 3 apps" and a.said == "The other is in spare"
+    choose(a, "Save")
+    assert a.title == "Found twice. Keep:"
+    choose(a, "Loaded copy")
+    assert a.title == "2 of 3 apps" and a.said == "Other copy set aside"
     whole(b, ROOT)
 
 
 def test_a_switch_that_fails():
     b = fresh()
     a = opened(b)
-    choose(a, "Load, unload apps")
+    from_apps(a, "Load or unload")
     choose(a, "serial link")
-    choose(a, "Do it")
+    choose(a, "Save")
     real, before = badge_module.os, resets[:]
 
     class Os:
@@ -1495,12 +1667,12 @@ def test_a_switch_that_fails():
 
     badge_module.os = Os()
     try:
-        choose(a, "Do it and restart")
+        choose(a, "Apply and restart")
         wait(a, 50)
     finally:
         badge_module.os = real
-    assert resets == before and a.title == "Switch cut short" and a.error
-    choose(a, "Undo it")
+    assert resets == before and a.title == "Change interrupted" and a.error
+    choose(a, "Undo")
     wait(a, 50)
     whole(b, ROOT)
     assert b.loaded() == sorted(APPS)
@@ -1515,17 +1687,77 @@ def test_a_held_c_and_f():
         a._down(Event(TYPES["CONFIRM"]))
     assert not a.dialog
     wait(a, 700)
-    choose(a, "Load, unload apps")
+    from_apps(a, "Load or unload")
     a._down(Event(TYPES["CONFIRM"]))
     was = a.rows[0].right
     for _ in range(9):
         wait(a, 300)
         a._down(Event(TYPES["CONFIRM"]))
-    assert a.rows[0].right == was != "yes"
+    assert a.rows[0].right == was != "on"
     for _ in range(9):
         a._down(Event(TYPES["CANCEL"]))
         wait(a, 300)
-    assert not a.gone and a.title == "Badge Profiles"
+    assert not a.gone and a.title == "Apps"  # one page back, not two
+
+
+class KeyboardApp:
+    """The Keyboard Hexpansion's."""
+
+
+def keys(a, *names):
+    parents = {"ENTER": "CONFIRM", "ESCAPE": "CANCEL", "LEFT": "LEFT", "RIGHT": "RIGHT", "DOWN": "DOWN", "UP": "UP"}
+    for name in names:
+        e = Event(Button(name, "Keyboard", TYPES.get(parents.get(name))))
+        a._down(e)
+        a._up(e)
+        wait(a, 50)
+        drawn(a)
+
+
+def test_a_name_from_a_keyboard():
+    a = opened(fresh())
+    choose(a, "New profile")
+    assert isinstance(a.dialog, Dialog) and a.dialog.title == "Profile name"  # none fitted: the wheel of letters
+    typed(a, False)
+    scheduler.apps.append(KeyboardApp())
+    try:
+        assert a.rows[a.picked].text == "New profile"
+        a._down(Event(TYPES["CONFIRM"]))
+        assert isinstance(a.dialog, app_module.Typing)
+        assert "Profile name" in drawn(a) and "Profile 1" in drawn(a)
+        for _ in range(9):  # C is still held from opening it
+            wait(a, 300)
+            a._down(Event(TYPES["CONFIRM"]))
+        assert a.dialog and not a.badge.load()["profiles"]
+        a._up(Event(TYPES["CONFIRM"]))
+        keys(a, "SHIFT", "C", "A", "X", "BACKSPACE", "M", "P", "SPACE", "2", "LEFT", "LEFT", "!", "RIGHT", "UP", "TAB")
+        assert (a.dialog.text, a.dialog.at) == ("Camp! 2", 6) and a.rows[a.picked].text == "New profile"
+        keys(a, "ENTER")
+        wait(a, 700)
+        assert not a.dialog and list(a.badge.load()["profiles"]) == ["Camp! 2"] and a.said == "Saved"
+        # Rename has the name in it, F or Esc leaves it as it was, and there is a longest
+        choose(a, "Camp! 2")
+        choose(a, "Rename")
+        assert a.dialog.text == "Camp! 2" and a.dialog.title == "New name"
+        keys(a, *["SHIFT", "W"] * 30)
+        assert a.dialog.text == "Camp! 2" + "W" * 11
+        keys(a, "ESCAPE")
+        wait(a, 700)
+        assert not a.dialog and a.title == "Camp! 2"
+        choose(a, "Rename")
+        tap(a, "CANCEL")
+        wait(a, 700)
+        assert not a.dialog and a.title == "Camp! 2"
+    finally:
+        del scheduler.apps[:]
+    # Any other keyboard counts from its first key
+    a = opened(fresh())
+    keys(a, "DOWN", "UP", "ENTER")
+    assert isinstance(a.dialog, app_module.Typing)
+    wait(a, 700)
+    keys(a, "ENTER")  # with nothing typed
+    wait(a, 700)
+    assert list(a.badge.load()["profiles"]) == ["Profile 1"]
 
 
 def test_long_names():
@@ -1536,7 +1768,7 @@ def test_long_names():
         put("%s/apps/app%d/app.py" % (ROOT, n), "")
     a = opened(b)
     insert()
-    choose(a, "Load, unload apps")
+    from_apps(a, "Load or unload")
     for _ in range(20):
         tap(a, "DOWN")
 
