@@ -984,7 +984,8 @@ def test_the_store_pages():
         tap(a, "CANCEL", "CANCEL")
         from_apps(a, "Delete apps")
         until_done()
-        assert a.title == "Delete an app" and [(r.text, r.right) for r in a.rows] == [("game", "1.10"), ("tool", "1")]
+        assert a.title == "Delete an app" and [(r.text, r.right) for r in a.rows] == [
+            ("game", "1.10"), ("tool", "1"), ("Refresh list", "")]
         choose(a, "game")
         assert a.title == "Delete game?"
         tap(a, "CANCEL")
@@ -997,7 +998,7 @@ def test_the_store_pages():
         assert a.said == "Deleted, your files kept"
         from_apps(a, "Delete apps")
         until_done()
-        assert [r.text for r in a.rows] == ["tool"]  # it can't be deleted twice
+        assert [r.text for r in a.rows] == ["tool", "Refresh list"]  # it can't be deleted twice
         tap(a, "CANCEL")
         from_apps(a, "Update apps")
         until_done()
@@ -1035,6 +1036,97 @@ def test_the_store_pages():
     finally:
         app_module.get = real
         online[0] = True
+
+
+def test_the_saved_list():
+    """Deleting shows the store's list from the last time, and asks the store only if it has to."""
+    b, i, _ = shop_with()
+    as_the_store_does(ROOT, release("tool", "1", ONE, "d"), ONE, "Some_one_tool")
+    in_store(release("game", "1.10", TWO, "b"), release("tool", "1", ONE, "d"))
+    real, app_module.get = app_module.get, shop
+    del resets[:]
+
+    def until_done(a):
+        for _ in range(700):
+            wait(a, 50)
+            drawn(a)
+            if not a.work:
+                return
+        assert False
+
+    try:
+        online[0] = True
+        a = opened(b)
+        from_apps(a, "Delete apps")  # no list yet
+        assert a.work
+        until_done(a)
+        assert a.title == "Delete an app" and sorted(i.saved_store()) == [GAME, "Some_one_tool"]
+        assert "manifest" not in files.read(i.list)[GAME]
+        # The game is updated from here, so it has a list of its files; the tool has none
+        through(i.update(GAME, in_store(release("game", "1.10", TWO, "b"), release("tool", "1", ONE, "d"))[GAME]))
+        online[0] = False
+        asked = shelf["asked"]
+        a = opened(b)
+        from_apps(a, "Delete apps")
+        assert not a.work and [(r.text, r.right) for r in a.rows] == [
+            ("game", "1.10"), ("tool", "1"), ("Refresh list", "")]
+        choose(a, "tool")
+        choose(a, "Yes")
+        until_done(a)
+        assert a.error == "No Wi-Fi" and "Some_one_tool" in b.places() and not resets
+        tap(a, "CANCEL")
+        assert a.title == "Delete an app"
+        choose(a, "Refresh list")
+        until_done(a)
+        assert a.error == "No Wi-Fi" and len(a.rows) == 3 and len(i.saved_store()) == 2  # the old one stays
+        choose(a, "game")
+        choose(a, "Yes")
+        until_done(a)
+        assert GAME not in b.places() and len(resets) == 1 and shelf["asked"] == asked  # with no Wi-Fi
+        a = opened(b)
+        assert a.said == "Deleted, your files kept"
+        # The tool's saved entry is out of date: what the store has now is what counts
+        old = files.read(i.list)
+        old["Some_one_tool"].update({"url": "https://store/gone", "hash": "0" * 40})
+        files.write(i.list, old)
+        put(ROOT + "/apps/Some_one_tool/mine.txt", "mine")
+        online[0] = True
+        a = opened(b)
+        from_apps(a, "Delete apps")
+        choose(a, "tool")
+        choose(a, "Yes")
+        until_done(a)
+        assert "Some_one_tool" not in b.places() and i.kept("Some_one_tool") and len(resets) == 2, a.error
+        kept = i.kept("Some_one_tool")
+        assert tree(i.home_of(kept[0]) + "/kept/" + kept[1]) == {"mine.txt": "mine"}
+        a = opened(b)
+        from_apps(a, "Delete apps")
+        assert a.title == "Nothing to delete" and [r.text for r in a.rows] == ["Refresh list"]
+        choose(a, "Refresh list")
+        until_done(a)
+        assert a.said == "List refreshed" and not a.error
+        # A damaged list, or none that can be written, is no more than one that isn't there
+        for bad in ("{", "[]", "null", '{"a": 1}', '{"a": {"name": "x"}}', '{"a": {"name": 1, "version": "1", "url": "", "hash": ""}}'):
+            put(i.list, bad)
+            assert i.saved_store() == {}, bad
+        a = opened(b)
+        from_apps(a, "Delete apps")
+        assert a.work
+        until_done(a)
+        assert not a.error and i.saved_store()
+        put(i.list, "{")
+        write, installer_module.write = installer_module.write, full
+        try:
+            i.save_store(in_store(release("game", "1.10", TWO, "b")))
+        finally:
+            installer_module.write = write
+    finally:
+        app_module.get = real
+        online[0] = True
+
+
+def full(path, what):
+    raise OSError(28)
 
 
 # ---- cutting the power ---------------------------------------------------

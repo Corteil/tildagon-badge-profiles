@@ -3,8 +3,8 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.3.1, all three stages of [the plan](PLAN.md). Works on two badges.** On one
-with custom firmware: changing profiles, the SD card, and updating, deleting and reinstalling apps. On one with the badge's
+**Status: 0.4.0, all three stages of [the plan](PLAN.md). 0.3.1 works on two badges; the saved list
+of 0.4.0 has only been tested on a computer.** On one with custom firmware: changing profiles, the SD card, and updating, deleting and reinstalling apps. On one with the badge's
 ordinary firmware (v2.2.1-rc1): opening it, saving a profile and the store list. Try it first with apps you can afford to lose.
 
 ## Install
@@ -74,12 +74,15 @@ If you uninstall this app, load your apps again first, or move them back to `/ap
 
 ## Updating, deleting and reinstalling
 
-**Update apps** and **Delete apps**, under **Apps**, ask the app store about each of your apps that came from it, loaded or not.
+**Update apps**, under **Apps**, asks the app store about each of your apps that came from it, loaded or not.
 Update one or all of them, or reinstall one, even one you deleted. F stops it at any time until the new copy goes in.
 
 - **An update** is downloaded, checked and built beside the old copy, with your files in it, and then takes its place. If
   anything goes wrong before that, nothing has changed. It needs room on the badge for both copies for a moment, even for an
   app on a card.
+- **Delete apps** shows the store's list as it was the last time, so it opens at once and with no Wi-Fi. **Refresh list**, at the end,
+  asks the store again, for apps installed since. An app that was installed or updated from here can be deleted with no Wi-Fi.
+  For any other the store is asked first, to know which files are yours.
 - **Deleting** an app keeps your files, on the SD card if one is in, else on the badge. Install the app again from here and
   they go back in. The app store itself doesn't know about them; if you use that, "Reinstall" here puts them back.
 

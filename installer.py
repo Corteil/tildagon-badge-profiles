@@ -20,7 +20,15 @@ from .store import fetch, look, members, newer
 
 RECORD = ".badge_profiles.json"
 STORES = ("metadata.json", "tildagon.toml", "tildagon.json", RECORD)  # the store and this app write or remove these
+LISTED = ("name", "version", "url", "hash")  # of an app, in the saved list
 LITTLE_ROOM = 16384
+
+
+def remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def is_code(path):
@@ -59,6 +67,7 @@ class Installer:
         self.sure = True    # whether it can still be stopped with nothing changed
         self.new = badge.home + "/new"
         self.journal = badge.home + "/put.json"
+        self.list = badge.home + "/store.json"
 
     # ---- what there is ---------------------------------------------------
 
@@ -108,6 +117,31 @@ class Installer:
         if record:
             return record["files"]
         return new if self.version(path) == item["version"] else None
+
+    # ---- the store's list, saved -----------------------------------------
+
+    def save_store(self, store):
+        """What the store said, to show without asking it again. All but the manifests: only an update needs those."""
+        out = {a: {k: item[k] for k in LISTED} for a, item in store.items()}
+        try:
+            if out != self.saved_store():
+                make(self.badge.home)
+                write(self.list, out)
+        except OSError:
+            remove_file(self.list + ".new")  # no room: it is asked again the next time
+
+    def saved_store(self):
+        """The list as it was the last time, or {}."""
+        try:
+            got = read(self.list, {})
+            return {a: item for a, item in got.items() if not [k for k in LISTED if not isinstance(item[k], str)]}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def needs_store(self, folder):
+        """Whether deleting it takes a download, to know which files are the user's."""
+        places = self.badge.places()[folder]
+        return len(places) == 1 and not self.record(self.badge.path(places[0]) + "/" + folder)
 
     # ---- sorting out -----------------------------------------------------
 
