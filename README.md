@@ -4,8 +4,9 @@ An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded
 one to another in one go: a few apps for camp, others for the workbench.
 
 **Status: 0.5.0, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
-profiles, the SD card, updating, deleting and reinstalling apps, and the saved list; not yet the library of 0.5.0. On one with the badge's ordinary firmware
-(v2.2.1-rc1), with 0.3.1: opening it, saving a profile and the store list. Try it first with apps you can afford to lose.
+profiles, the SD card, updating, deleting and reinstalling apps, the saved list, the library, and the compiled app. On one with
+the badge's ordinary firmware (v2.2.1-rc1), with 0.3.1: opening it, saving a profile and the store list. Try it first with
+apps you can afford to lose.
 
 ## Install
 
