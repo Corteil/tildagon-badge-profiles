@@ -11,7 +11,7 @@ apps you can afford to lose.
 
 ## Install
 
-Copy the folder to the badge as `/apps/badge_profiles` and restart it:
+From the badge's app store, under Apps. Or copy the folder to the badge as `/apps/badge_profiles` and restart it:
 
 ```
 mpremote fs mkdir :/apps/badge_profiles

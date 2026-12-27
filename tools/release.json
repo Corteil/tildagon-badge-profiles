@@ -1,0 +1,20 @@
+{
+    "name": "Badge Profiles",
+    "folder": "badge_profiles",
+    "compile": [
+        "app.py",
+        "backup.py",
+        "badge.py",
+        "fast.py",
+        "files.py",
+        "installer.py",
+        "secret.py",
+        "store.py"
+    ],
+    "copy": [
+        "__init__.py",
+        "metadata.json",
+        "tildagon.toml",
+        "LICENSE"
+    ]
+}
