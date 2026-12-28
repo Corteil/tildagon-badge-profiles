@@ -8,6 +8,8 @@
         "fast.py",
         "files.py",
         "installer.py",
+        "label.py",
+        "sdcards.py",
         "secret.py",
         "store.py"
     ],

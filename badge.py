@@ -24,6 +24,8 @@ SPARE_ROOM = 65536  # bytes to leave free on the badge
 BADGE = ("name", "pattern", "pattern_brightness", "pattern_generator_enabled", "pattern_mirror_hexpansions",
          "backleds_emotes", "background", "enable_boot_animation", "utc_offset")
 WIFI = ("wifi_ssid", "wifi_password", "wifi_wpa2ent_username", "wifi_connection_timeout", "wifi_tx_power")
+# By name, as the folder depends on how it was installed. Without them the badge is hard to use or to update.
+NEEDED = ("Dev Remote", "Home Sweet Home")
 NOT_APPS = BADGE + WIFI + ("update_channel", "developer", "hexpansion_firmware_repo")
 
 
@@ -33,6 +35,13 @@ class Twice(ValueError):
     def __init__(self, folder, places):
         super().__init__(folder + " is there twice")
         self.folder, self.places = folder, places
+
+
+class WhichCard(ValueError):
+    """More than one card is in, and none of them has been chosen."""
+
+    def __init__(self):
+        super().__init__("Choose an SD card")
 
 
 def on_card(place):
@@ -45,6 +54,7 @@ class Badge:
         self.me = me              # this app's folder, which stays where it is
         self.cards = cards        # gives the paths of the cards that are in
         self.mounts = mounts      # gives the paths of every disk
+        self.using = None         # the card of the work being done, when there are others in
         self.twice = None         # whether free space counts each folder twice, once that is known
         self.number = number      # this badge's own, for its files on a card
         self.root = root
@@ -89,18 +99,48 @@ class Badge:
         return out
 
     def a_card(self):
-        """The place of a card to unload to, or None."""
+        """The place of the card to write to, or None. With several in, the one that was chosen: WhichCard
+        if that isn't one of them."""
+        if self.using:
+            self.path(self.using)  # or it was taken out: never go on with another
+            return self.using
         paths = sorted(self.cards())
-        if not paths:
-            return None
-        for place, path in self.cards_in().items():
-            if path == paths[0]:
-                return place
-        make(paths[0] + "/badge_profiles")
-        number = os.urandom(4).hex()
-        with open(paths[0] + "/badge_profiles/card.json", "w") as f:
-            json.dump(number, f)
+        if len(paths) < 2:
+            return self.number_of(paths[0]) if paths else None
+        place = self.load().get("card")
+        if place not in self.cards_in():
+            raise WhichCard()
+        return place
+
+    def chosen(self):
+        """The path of the card that a_card() would give, or None."""
+        paths = sorted(self.cards())
+        return self.cards_in().get(self.load().get("card")) if len(paths) > 1 else paths[0] if paths else None
+
+    def use_card(self, path):
+        place = self.number_of(path)
+        data = self.load()
+        data["card"] = place
+        self.save(data)
+
+    def number_of(self, path):
+        """A card's place. It is given a number the first time."""
+        try:
+            number = read(path + "/badge_profiles/card.json")
+        except ValueError:
+            number = None
+        if not isinstance(number, str):
+            make(path + "/badge_profiles")
+            number = os.urandom(4).hex()
+            with open(path + "/badge_profiles/card.json", "w") as f:
+                json.dump(number, f)
+        if self.cards_in().get("card:" + number) != path:
+            raise ValueError("Copy of another card")
         return "card:" + number
+
+    def needed(self, apps):
+        """The loaded apps that would be missed, if just these were loaded."""
+        return [a for a in self.loaded() if a not in apps and self.info(a, "apps")[0] in NEEDED]
 
     def path(self, place):
         if place == "apps":

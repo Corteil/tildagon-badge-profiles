@@ -2499,6 +2499,270 @@ def test_long_names():
         tap(a, "DOWN")
 
 
+def two_cards(b=None):
+    """A badge with two cards in, called RED and BLUE, neither of them chosen."""
+    b = b or fresh()
+    red, blue = insert("sdcard_1"), insert("sdcard_2")
+    app_module.card_title = lambda path: {red: "RED (1)", blue: "BLUE (2)"}[path]
+    return b, red, blue
+
+
+def unload(a, *names):
+    from_apps(a, "Load or unload")
+    for n in names:
+        choose(a, n)
+    choose(a, "Save")
+
+
+def finished(a):
+    for _ in range(300):
+        wait(a, 50)
+        drawn(a)
+        if not a.work:
+            return
+    assert False
+
+
+def test_two_cards_ask_which():
+    b, red, blue = two_cards()
+    try:
+        b.a_card()
+        assert False
+    except badge_module.WhichCard:
+        pass
+    assert os.listdir(red) == os.listdir(blue) == []  # nothing is written before there is an answer
+    b.use_card(blue)
+    assert b.a_card() == b.number_of(blue) and b.chosen() == blue and os.listdir(red) == []
+    b.begin(b.plan("x", ["serial_link", "tildagon_text"], {}))
+    b.finish()
+    whole(b, ROOT)
+    assert files.folders(blue + "/badge_profiles/apps") == ["ace_commander"] and not files.exists(red + "/badge_profiles/apps")
+    # The card is known by its number, in any port
+    os.rename(red, ROOT + "/x")
+    os.rename(blue, red)
+    os.rename(ROOT + "/x", blue)
+    assert b.chosen() == red and b.a_card() == b.number_of(red)
+    # Another in its place isn't taken for it, nor the one that was the other
+    card_in.remove(red)
+    third = insert("sdcard_3")
+    assert b.chosen() is None and os.listdir(third) == []
+    # With one card in there is nothing to ask
+    del card_in[:]
+    insert("sdcard_3")
+    assert b.a_card() == b.number_of(third) and b.load()["card"] != b.a_card()
+
+
+def test_loads_from_either_card():
+    b, red, blue = two_cards()
+    b.use_card(red)
+    b.begin(b.plan("x", ["serial_link", "tildagon_text"], {}))
+    b.finish()
+    b.use_card(blue)
+    b.begin(b.plan("x", ["ace_commander", "tildagon_text"], {}))
+    b.finish()
+    assert files.folders(red + "/badge_profiles/apps") == [] and b.loaded() == ["ace_commander", "tildagon_text"]
+    b.begin(b.plan("x", sorted(APPS), {}))
+    b.finish()
+    whole(b, ROOT)
+    assert b.loaded() == sorted(APPS)
+
+
+def test_a_copied_card():
+    b, red, blue = two_cards()
+    n = b.number_of(red)
+    put(blue + "/badge_profiles/card.json", get(red + "/badge_profiles/card.json"))
+    for path in (blue, red):
+        try:
+            b.use_card(path)
+            assert path == red and b.a_card() == n
+        except ValueError as e:
+            assert path == blue and "Copy" in str(e)
+
+
+def test_the_pages_with_two_cards():
+    b, red, blue = two_cards()
+    a = opened(b)
+    choose(a, "Apps")
+    assert [(r.text, r.right) for r in a.rows if r.text in ("SD card", "Library")] == [("Library", ""), ("SD card", "choose")]
+    unload(a, "serial link")
+    assert a.title == "Select card" and [(r.text, r.right) for r in a.rows] == [("RED (1)", ""), ("BLUE (2)", "")]
+    tap(a, "CANCEL")
+    assert a.title.endswith("apps") and "card" not in b.load()
+    choose(a, "Save")
+    choose(a, "BLUE (2)")
+    assert a.title == "Changes" and (a.rows[1].text, a.rows[1].right) == ("Unload to", "BLUE (2)")
+    del resets[:]
+    choose(a, "Apply and restart")
+    finished(a)
+    assert resets and files.folders(blue + "/badge_profiles/apps") == ["serial_link"] and b.using is None
+    whole(b, ROOT)
+    # It isn't asked again; and it can be changed
+    a = opened(b)
+    choose(a, "Apps")
+    choose(a, "SD card")
+    assert [(r.text, r.right) for r in a.rows] == [("RED (1)", ""), ("BLUE (2)", "in use")]
+    choose(a, "RED (1)")
+    assert a.title == "Apps" and [r.right for r in a.rows if r.text == "SD card"] == ["RED (1)"]
+    # The backups are those of the card in use
+    tap(a, "CANCEL")
+    choose(a, "Backup")
+    assert a.title == "Backup" and a.rows[-1].text == "SD card"
+
+
+def test_library_and_backup_ask_first():
+    for page in ("Library", "Backup"):
+        b, red, blue = two_cards()
+        a = opened(b)
+        if page == "Library":
+            choose(a, "Apps")
+        choose(a, page)
+        assert a.title == "Select card", a.title
+        choose(a, "RED (1)")
+        assert a.title == page and not a.error
+        tap(a, "CANCEL")
+        assert a.title in ("Apps", "Badge Profiles")
+
+
+def test_the_card_in_use_is_pulled_out():
+    """Of two, during the work: it stops, and never goes on with the other."""
+    b, red, blue = two_cards()
+    b.use_card(blue)
+    a = opened(b)
+    unload(a, "serial link", "ace commander")
+    a.badge.steps = lambda real=b.steps: slowly(real())
+    choose(a, "Apply and restart")
+    wait(a, 100)
+    assert a.work and b.using == b.number_of(blue)
+    card_in.remove(blue)
+    del resets[:]
+    finished(a)
+    assert "Reinsert" in a.error and not resets and b.using is None
+    assert not files.exists(red + "/badge_profiles/apps")
+    assert a.title == "Change interrupted"
+    card_in.append(blue)
+    a = opened(b)
+    choose(a, "Continue")
+    finished(a)
+    whole(b, ROOT)
+    assert files.folders(blue + "/badge_profiles/apps") == ["ace_commander", "serial_link"]
+    # An install that finds its card gone
+    b.using = b.number_of(blue)
+    card_in.remove(blue)
+    try:
+        b.a_card()
+        assert False
+    except ValueError as e:
+        assert "Reinsert" in str(e) and not isinstance(e, badge_module.WhichCard)
+    b.using = None
+
+
+def with_needed():
+    b = fresh()
+    data = b.load()
+    data["profiles"]["Dev"] = b.capture()  # from before they were there
+    data["current"] = "Dev"
+    b.save(data)
+    for folder, name in (("dev_remote", "Dev Remote"), ("Corteil_home", "Home Sweet Home")):
+        put("%s/apps/%s/app.py" % (ROOT, folder), "")
+        put("%s/apps/%s/metadata.json" % (ROOT, folder), json.dumps({"name": name, "version": "1"}))
+    return b
+
+
+def test_warns_before_unloading_what_is_needed():
+    b = with_needed()
+    a = opened(b)
+    choose(a, "Dev")
+    choose(a, "Activate")
+    assert a.title == "Keep the apps?" and a.picked == 0 and a.rows[0].text == "Keep, add to profile"
+    assert sorted(r.text for r in a.rows[2:]) == ["Dev Remote", "Home Sweet Home"]
+    tap(a, "CANCEL")
+    assert a.title == "Dev" and len(b.load()["profiles"]["Dev"]["apps"]) == 3
+    choose(a, "Activate")
+    choose(a, "Keep, add to profile")
+    assert a.title == "Dev" and a.said == "No changes needed" and len(b.loaded()) == 5
+    assert b.load()["profiles"]["Dev"]["apps"] == b.loaded()
+    choose(a, "Activate")
+    assert a.title == "Dev"  # not asked again
+
+
+def test_what_is_needed_can_be_unloaded():
+    b = with_needed()
+    a = opened(b)
+    choose(a, "Dev")
+    choose(a, "Activate")
+    choose(a, "Unload")
+    assert a.title == "Changes" and len(a.rows) == 3
+    choose(a, "Apply and restart")
+    finished(a)
+    assert b.loaded() == sorted(APPS)
+    # Ticked off by hand: no question
+    b = with_needed()
+    a = opened(b)
+    unload(a, "Dev Remote")
+    assert a.title == "Changes"
+
+
+def test_b_saves():
+    b = fresh()
+    data = b.load()
+    data["profiles"]["Dev"] = b.capture()
+    b.save(data)
+    a = opened(b)
+    tap(a, "RIGHT")
+    assert a.title == "Badge Profiles" and not a.error  # nothing to save here
+    choose(a, "Dev")
+    choose(a, "Choose apps")
+    assert "B: save" in drawn(a)
+    choose(a, "serial link")
+    tap(a, "RIGHT")
+    assert a.title == "Dev" and a.said == "Saved" and "B: save" not in drawn(a)
+    assert b.load()["profiles"]["Dev"]["apps"] == ["ace_commander", "tildagon_text"]
+    tap(a, "RIGHT")
+    assert a.title == "Dev"
+    tap(a, "CANCEL")
+    for key in ("B", "CLOUD", "F5"):
+        from_apps(a, "Load or unload")
+        choose(a, "serial link")
+        wait(a, 100)
+        keys(a, key)
+        assert a.title == "Changes" and len(a.rows) == 2, key
+        tap(a, "CANCEL", "CANCEL", "CANCEL")
+        assert a.title == "Badge Profiles"
+    # Held, it isn't pressed again on the next page
+    from_apps(a, "Load or unload")
+    choose(a, "serial link")
+    for _ in range(6):
+        a._down(Event(TYPES["RIGHT"]))
+        wait(a, 200)
+    assert a.title == "Changes" and len(a.stack) == 3
+
+
+def test_undo_warns_too():
+    b = with_needed()
+    data = b.load()
+    data["before"] = {"name": "Dev", "apps": ["serial_link", "Corteil_home"], "values": {}}
+    b.save(data)
+    a = opened(b)
+    choose(a, "Undo last change")
+    assert a.title == "Keep this app?" and [r.text for r in a.rows] == ["Keep", "Unload", "Dev Remote"]
+    choose(a, "Keep")
+    assert a.title == "Changes" and sorted(r.text for r in a.rows[1:]) == ["ace commander", "tildagon text"]
+    assert len(b.load()["profiles"]["Dev"]["apps"]) == 3  # the profile stays as it was
+
+
+def test_the_warning_then_which_card():
+    b, red, blue = two_cards(with_needed())
+    a = opened(b)
+    choose(a, "Dev")
+    choose(a, "Activate")
+    choose(a, "Unload")
+    assert a.title == "Select card"
+    choose(a, "RED (1)")
+    assert a.title == "Changes"
+    tap(a, "CANCEL")
+    assert a.title == "Dev"
+
+
 failed = 0
 only = sys.argv[1:]
 for name, test in sorted(globals().copy().items()):

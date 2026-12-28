@@ -3,10 +3,10 @@
 An app for the EMF Tildagon badge. A profile is a name, the apps that are loaded and the badge's settings. Change from
 one to another in one go: a few apps for camp, others for the workbench.
 
-**Status: 0.6.2, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
-profiles, the SD card, updating, deleting and reinstalling apps, the saved list, the library, the compiled app, making a backup, and
+**Status: 0.7.0, all three stages of [the plan](PLAN.md). Works on two badges.** On one with custom firmware: changing
+profiles, the SD card, choosing between two cards, updating, deleting and reinstalling apps, the saved list, the library, the compiled app, making a backup, and
 restoring one app, the settings or everything from it (not yet on a wiped or another badge). On one with
-the badge's ordinary firmware (v2.2.1-rc1): opening it, profiles, the store list, and the encryption. Try it first with
+the badge's ordinary firmware (v2.2.1-rc1), with 0.6.2: opening it, profiles, the store list, and the encryption. Try it first with
 apps you can afford to lose.
 
 ## Install
@@ -15,13 +15,14 @@ From the badge's app store, under Apps. Or copy the folder to the badge as `/app
 
 ```
 mpremote fs mkdir :/apps/badge_profiles
-mpremote fs cp __init__.py app.py badge.py files.py installer.py store.py metadata.json tildagon.toml :/apps/badge_profiles/
+mpremote fs cp *.py metadata.json tildagon.toml :/apps/badge_profiles/
 mpremote reset
 ```
 
 ## Use
 
-Up and down pick a line, C chooses it, F goes back.
+Up and down pick a line, C chooses it, F goes back. In a list of apps, B saves from anywhere in it, as do the right
+arrow and Cloud (F5) on a keyboard.
 
 - **New profile**: the badge as it is now. With no name typed it is "Profile 1" and so on.
   With a keyboard, such as the Keyboard Hexpansion or one on USB, you type the name; without, you pick its letters.
@@ -35,8 +36,12 @@ Up and down pick a line, C chooses it, F goes back.
   - **Load or unload**: choose which apps are loaded.
   - **Update apps** and **Delete apps**: for apps from the app store, over Wi-Fi. See below.
   - **Unload to**: the SD card, if one is in, or always the badge.
+  - **SD card**, when more than one is in: which of them to use. See below.
   - **Move to SD card**: moves unloaded apps from the badge to the card, to free up space.
 - **Undo last change**: puts the badge back as it was before.
+
+If a profile would unload Dev Remote or Home Sweet Home, you are asked first: a profile from before you installed them
+doesn't have them. **Keep, add to profile** puts that right for good. Undo asks too.
 
 You see what will change before it does. Then the badge restarts, so that nothing of an unloaded app stays running.
 Moving unloaded apps to the card needs no restart.
@@ -59,6 +64,11 @@ An unloaded app's folder moves from `/apps` with everything in it, your files to
   deleted from the badge. The card needs an SD hexpansion whose app mounts it as `/sdcard`, or a name that starts with that,
   such as [this driver](https://github.com/Corteil/tildagon-sd-driver).
 - **Else to `/apps_off`** on the badge. That is quick, but frees no space.
+
+**With more than one card in**, you choose which to use the first time one is needed: for unloaded apps, the library, the
+files kept from deleted apps, and backups. It is remembered by a number on the card, so it can be in any port. If it isn't in,
+and more than one other is, you are asked again. Apps are loaded from any card that is in. If the card in use comes out
+during the work, that stops; it never goes on with another. Of two cards that are copies of each other, only one can be used.
 
 If a profile needs an app from a card that isn't in, the app says so and changes nothing. If there isn't room, too.
 Leave the card in until the badge restarts. If it comes out, put it back and open the app again.

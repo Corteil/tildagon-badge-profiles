@@ -12,8 +12,9 @@ from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 from system.eventbus import eventbus
 from system.scheduler import scheduler
 
+from . import sdcards
 from .backup import Backup
-from .badge import Badge, Twice, on_card
+from .badge import Badge, Twice, WhichCard, on_card
 from .installer import Installer
 from .secret import SHORTEST
 from .store import INDEX, fetch, index, newer
@@ -34,6 +35,11 @@ WRONG = (OSError, ValueError, KeyError, TypeError, AttributeError, MemoryError)
 def cards():
     """Where the SD hexpansion's app has put its cards."""
     return [path for _, path in vfs.mount() if path.startswith("/sdcard")]
+
+
+def card_title(path):
+    """What to call a card: its name, if it has one, and its place."""
+    return sdcards.Card(path).title
 
 
 def get(url):
@@ -117,11 +123,13 @@ class ProfilesApp(App):
         self.stack = []        # the pages gone through to get here: (how to make it, the row picked)
         self.make = self.main  # makes the page: title, rows and hint
         self.title, self.rows, self.hint, self.picked = "", [], "", 0
+        self.save = None       # what B does on this page, if there is something to save
         self.error = self.said = ""
         self.dialog = self.named = None
         self.work = None       # the steps of a switch or an update, while it is done
         self.tried = None      # when the daily look at the store was last begun
         self.then = None       # what to do after it, if the badge isn't to restart
+        self.titles = {}       # what each card that is in is called, by its path
         self.switching = False
         self.restart = self.shown = False
         self.done = self.total = 0  # bytes to copy
@@ -170,7 +178,7 @@ class ProfilesApp(App):
 
     def _down(self, event):
         key = event.button.name
-        for name in ("CANCEL", "CONFIRM", "UP", "DOWN"):
+        for name in ("CANCEL", "CONFIRM", "UP", "DOWN", "RIGHT"):
             if BUTTON_TYPES[name] in event.button:
                 break
         else:
@@ -178,7 +186,8 @@ class ProfilesApp(App):
         if event.button.find_parent_in_group("Keyboard") is not None:
             self.keys = True
             if not self.dialog and not name:
-                name = {"C": "CONFIRM", "F": "CANCEL"}.get(key)  # as the screen says
+                # As the screen says; and Cloud is save on the Keyboard Hexpansion, as F5 is on others
+                name = {"C": "CONFIRM", "F": "CANCEL", "B": "RIGHT", "CLOUD": "RIGHT", "F5": "RIGHT"}.get(key)
         if self.dialog:
             # Not the button or key that opened it, while that is held
             if isinstance(self.dialog, Typing) and not (
@@ -199,6 +208,10 @@ class ProfilesApp(App):
                 self.picked = (self.picked + (1 if name == "DOWN" else -1)) % len(self.rows)
         elif self._repeated(key):
             return
+        elif name == "RIGHT":
+            if self.save:
+                self.error = self.said = ""
+                self.attempt(self.save)
         elif name == "CANCEL":
             self.error = self.said = ""
             if self.stack:
@@ -216,6 +229,8 @@ class ProfilesApp(App):
             do()
         except Twice as e:
             self.twice(e)
+        except WhichCard:  # ask, then do it again
+            self.select_card(do)
         except WRONG as e:
             self.error = str(e) or type(e).__name__
         finally:
@@ -227,6 +242,7 @@ class ProfilesApp(App):
     # ---- moving round the pages ------------------------------------------
 
     def home(self):
+        self.titles = {}  # another card may be in the same place now
         self.stack, self.make, self.picked = [], self.main, 0
         self.attempt(self.start)
 
@@ -245,6 +261,7 @@ class ProfilesApp(App):
             self.badge.save(data)
 
     def refresh(self):
+        self.save = None
         self.title, self.rows, self.hint = self.make()
         self.picked = min(self.picked, max(0, len(self.rows) - 1))
 
@@ -275,6 +292,41 @@ class ProfilesApp(App):
         """Whether there is one: the Keyboard Hexpansion's app runs, or a key has been pressed, on USB maybe."""
         return self.keys or any(type(a).__name__ == "KeyboardApp" for a in scheduler.apps)
 
+    # ---- which SD card ---------------------------------------------------
+
+    def title_of(self, path):
+        if path not in self.titles:
+            try:
+                self.titles[path] = card_title(path)
+            except WRONG:
+                self.titles[path] = "SD card"
+        return self.titles[path]
+
+    def select_card(self, then=None):
+        """Which card to write to; then what needed to know."""
+        self.titles = {}
+
+        def pick(path):
+            self.badge.use_card(path)
+            self.back()
+            if then:
+                self.attempt(then)
+
+        def page():
+            used = self.badge.chosen()
+            rows = [Row(self.title_of(p), lambda p=p: pick(p), "in use" if p == used else "", GREEN if p == used else WHITE)
+                    for p in sorted(self.badge.cards())]
+            return "Select card", rows, "C: choose   F: back"
+
+        self.go(page)
+
+    def card_rows(self):
+        """A line to change the card, where there is a choice."""
+        if len(self.badge.cards()) < 2:
+            return []
+        used = self.badge.chosen()
+        return [Row("SD card", self.select_card, self.title_of(used) if used else "choose", BLUE)]
+
     # ---- the pages -------------------------------------------------------
 
     def main(self):
@@ -301,10 +353,12 @@ class ProfilesApp(App):
                 Row("Update apps", lambda: self.open_list(self.update_page), colour=BLUE),
                 Row("Delete apps", lambda: self.open_list(self.delete_page, False), colour=BLUE)]
         if self.badge.cards():
-            rows.append(Row("Library", lambda: self.go(self.library), str(len(self.installer.library())), BLUE))
+            count = str(len(self.installer.library())) if self.badge.chosen() else ""
+            rows.append(Row("Library", lambda: self.go(self.library), count, BLUE))
         to = self.badge.load().get("to", "card")
         rows.append(Row("Unload to", self.unload_to, "badge" if to == "badge" else "SD card" if self.badge.cards()
                         else "badge, no card", BLUE))
+        rows += self.card_rows()
         if self.badge.cards() and "off" in [p for places in self.badge.places().values() for p in places]:
             rows.append(Row("Move to SD card", lambda: self.review(self.badge.plan_to_card()), colour=BLUE))
         return "Apps", rows, "C: choose   F: back"
@@ -414,6 +468,7 @@ class ProfilesApp(App):
             rows = [Row(label, lambda a=a: tick(a), missing if missing and a in ticked else "on" if a in ticked else "off",
                         AMBER if missing else GREEN if a in ticked else GREY) for label, a, missing in every]
             rows.append(Row("Save", done, colour=BLUE))
+            self.save = done
             return "%d of %d apps" % (len(ticked), len(every)), rows, "C: on/off   F: back"
 
         def done():
@@ -605,6 +660,7 @@ class ProfilesApp(App):
 
     def install(self, folders):
         i, b = self.installer, self.badge
+        b.a_card()  # asks which, if it has to, before anything is begun
         lost = [a for a in folders if i.kept(a) and i.kept(a)[0] != "off" and i.kept(a)[0] not in b.cards_in()]
 
         def steps():
@@ -630,6 +686,7 @@ class ProfilesApp(App):
 
     def uninstall(self, folder):
         i = self.installer
+        self.badge.a_card()
 
         def steps():
             i.aside = 0
@@ -660,6 +717,7 @@ class ProfilesApp(App):
         for number in sorted(there, key=lambda n: (n != self.badge.number, n)):
             rows.append(Row("Restore" if number == self.badge.number else "Restore badge " + number[:6],
                             lambda f=there[number]: self.open_backup(f), colour=BLUE))
+        rows += self.card_rows()
         return "Backup", rows, "C: choose   F: back"
 
     def back_up(self):
@@ -739,12 +797,35 @@ class ProfilesApp(App):
     # ---- switching -------------------------------------------------------
 
     def switch_to(self, name):
-        p = self.badge.load()["profiles"][name]
-        self.review(self.badge.plan(name, p["apps"], self.badge.values(p)))
+        b = self.badge
+        p = b.load()["profiles"][name]
+        self.careful(p["apps"], lambda apps: self.review(b.plan(name, apps, b.values(p))), name)
 
     def put_back(self):
         before = self.badge.load()["before"]
-        self.review(self.badge.plan(before["name"], before["apps"], before["values"]))
+        self.careful(before["apps"], lambda apps: self.review(self.badge.plan(before["name"], apps, before["values"])))
+
+    def careful(self, apps, then, name=None):
+        """Ask first, if apps that the badge is hard to use without would be unloaded: a profile from before
+        they were installed doesn't have them. then is given the apps to load; name: the profile to add them to."""
+        b = self.badge
+        lost = b.needed(apps)
+        if not lost:
+            return then(apps)
+
+        def go_on(keep):
+            more = sorted(list(apps) + lost) if keep else apps
+            if keep and name:
+                data = b.load()
+                data["profiles"][name]["apps"] = more
+                b.save(data)
+            self.back()
+            self.attempt(lambda: then(more))
+
+        rows = [Row("Keep, add to profile" if name else "Keep", lambda: go_on(True), colour=GREEN),
+                Row("Unload", lambda: go_on(False), colour=AMBER)]
+        rows += [Row(b.info(a)[0], None, "", GREY) for a in lost]
+        self.go(lambda: ("Keep the apps?" if len(lost) > 1 else "Keep this app?", rows, "C: choose   F: back"))
 
     def review(self, plan):
         """What will change, before it does."""
@@ -767,12 +848,15 @@ class ProfilesApp(App):
             self.set_to_work(plan["bytes"])
 
         rows = [Row("Apply and restart" if self.touches(plan) else "Apply", yes, colour=GREEN)]
+        to = [y for _, _, y in plan["moves"] if on_card(y)]
+        if to and len(b.cards()) > 1:
+            rows.append(Row("Unload to", None, self.title_of(b.cards_in()[to[0]]), BLUE))
         rows += [Row(b.info(a)[0], None, "missing", RED) for a in plan["missing"]]
         for a, x, y in plan["moves"]:
             right, colour = ("load", WHITE) if y == "apps" else ("to card" if on_card(y) else "unload", GREY)
             rows.append(Row(b.info(a)[0], None, right, colour))
         rows += [Row(k.replace("_", " "), None, "set", BLUE) for k in sorted(plan["values"])]
-        self.go(lambda: ("What will change", rows, "C: apply   F: back"))
+        self.go(lambda: ("Changes", rows, "C: apply   F: back"))
 
     def twice(self, e):
         folder, places = e.folder, e.places
@@ -785,8 +869,13 @@ class ProfilesApp(App):
             self.back()
             self.said = "Other copy set aside"
 
+        def where(place):
+            if len(self.badge.cards()) > 1:
+                return "On " + self.title_of(self.badge.cards_in()[place])
+            return "Copy on card"
+
         return "Found twice. Keep:", [
-            Row("Loaded copy" if p == "apps" else "Unloaded copy" if p == "off" else "Copy on card",
+            Row("Loaded copy" if p == "apps" else "Unloaded copy" if p == "off" else where(p),
                 lambda p=p: keep(p), self.badge.info(folder, p)[1]) for p in places], self.badge.info(folder)[0]
 
     def cut(self):
@@ -805,6 +894,9 @@ class ProfilesApp(App):
         self.start_work(self.badge.steps(), None, self.touches(self.badge.cut_short()), total)
 
     def start_work(self, steps, then, restart=False, total=0):
+        self.badge.using = None
+        if len(self.badge.cards()) > 1 and self.badge.chosen():
+            self.badge.using = self.badge.a_card()
         self.switching = then is None
         self.work, self.then, self.restart = steps, then, restart
         self.done, self.total, self.shown, self.about = 0, total, False, ""
@@ -812,6 +904,7 @@ class ProfilesApp(App):
 
     def stopped(self, why):
         """It didn't get to the end. Some apps may have been updated before that."""
+        self.badge.using = None
         restart = self.restart
         if self.then and not restart and not self.installer.cut_short():
             self.attempt(self.refresh)
@@ -832,7 +925,7 @@ class ProfilesApp(App):
                     break
                 self.done += n
         except StopIteration:
-            self.work = None
+            self.work = self.badge.using = None
             if self.restart:
                 machine.reset()  # nothing of an unloaded app may stay running
             elif self.then:
@@ -890,6 +983,8 @@ class ProfilesApp(App):
         for more, y in ((first > 0, -64), (first + SHOWN < len(self.rows), 60)):
             if more:
                 ctx.rgb(*GREY).rectangle(-8, y, 16, 2).fill()
+        if self.save and not (self.error or self.said):
+            self.words(ctx, "B: save", 76, 13, GREY)
         self.words(ctx, self.error or self.said, 74, 14, RED if self.error else GREEN, 170)
         self.words(ctx, self.hint, 93, 13, GREY, 130)
 
